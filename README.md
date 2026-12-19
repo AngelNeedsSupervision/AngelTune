@@ -51,14 +51,17 @@ AngelTune only checks whether Tower Unite is running while the Random Text Hat o
 
 ## Installation
 
-### Normal users
+### Windows Users
 
-1. Download `AngelTune_v2.4_Windows.zip` from the release.
-2. Extract the ZIP.
-3. Run `AngelTune.exe`.
-4. Windows SmartScreen may show an **Unknown publisher** warning because AngelTune is not code-signed.
+**[♡ Download the latest version of AngelTune ♡](https://github.com/AngelNeedsSupervision/AngelTune/releases/latest)**
 
-No Python installation is required for the compiled EXE.
+1. Open the latest release using the link above.
+2. Download the Windows ZIP file under **Assets**.
+3. Extract the ZIP into a folder of your choice.
+4. Launch `AngelTune.exe`.
+5. Enjoy! ♡
+
+No Python installation required.
 
 ### Building from source
 
