@@ -1,17 +1,300 @@
 import os
 import re
 import json
+import platform
 import random
 import shutil
+import tempfile
 import subprocess
 import sys
+import threading
+import urllib.error
+import urllib.request
+import urllib.parse
+import webbrowser
 from datetime import datetime
 from pathlib import Path
 import tkinter as tk
 from tkinter import ttk, filedialog, messagebox, colorchooser, simpledialog
+from tkinter import font as tkfont
+
+# The build check runs in a separate process with disposable config and settings.
+CHECK_UI = __name__ == "__main__" and sys.argv[1:] == ["--check-ui"]
+if CHECK_UI:
+    _check_folder = tempfile.TemporaryDirectory(prefix="AngelTune_check_")
+    os.environ["LOCALAPPDATA"] = _check_folder.name
 
 APP_NAME = "AngelTune"
-APP_VERSION = "2.4"
+APP_VERSION = "2.6"
+
+GITHUB_REPOSITORY = "AngelNeedsSupervision/AngelTune"
+GITHUB_LATEST_API = (
+    "https://api.github.com/repos/"
+    + GITHUB_REPOSITORY
+    + "/releases/latest"
+)
+GITHUB_LATEST_RELEASE_URL = (
+    "https://github.com/"
+    + GITHUB_REPOSITORY
+    + "/releases/latest"
+)
+
+GITHUB_NEW_ISSUE_URL = (
+    "https://github.com/"
+    + GITHUB_REPOSITORY
+    + "/issues/new"
+)
+
+DEFAULT_PINNED_ACTIONS = [
+    "save",
+    "reload",
+    "diff",
+    "backup",
+]
+
+GREMLIN_MESSAGES = [
+    "Ready to poke some configs. Gently. Probably. ♡",
+    "No wires chewed yet. Excellent progress. :3",
+    "Configs supervised. Angel... less supervised.",
+    "Tiny buttons, suspiciously serious backup habits. ♡",
+    "The config gremlin is awake and pretending to behave.",
+    "Everything looks cute. This is clearly important engineering.",
+]
+
+HOME_ACTION_TOOLTIPS = {
+    "Save changes": (
+        "Writes the currently changed editor values to the loaded config files. "
+        "AngelTune creates a backup before a successful save."
+    ),
+    "Reload from disk": (
+        "Reloads Game.ini and GameUserSettings.ini from disk and discards the "
+        "current unsaved editor state."
+    ),
+    "Config diff viewer": (
+        "Shows pending changes as Current value -> New value. "
+        "Opening the viewer does not write anything."
+    ),
+    "Create backup": (
+        "Creates a manual backup of the currently loaded config files without "
+        "changing the live files."
+    ),
+    "Undo since load": (
+        "Reverts all unsaved editor changes to the last loaded or saved state. "
+        "Nothing is written until you save."
+    ),
+    "Reset current tab": (
+        "Reverts unsaved settings on the currently selected tab to the last "
+        "loaded or saved values."
+    ),
+    "Config health check": (
+        "Checks for duplicate keys, malformed known colors, invalid booleans, "
+        "volume ranges, and basic numeric problems. It does not auto-repair."
+    ),
+    "Export diagnostics": (
+        "Creates a privacy-friendly diagnostic report for troubleshooting. "
+        "Text Hat text, profile IDs, and config values are excluded."
+    ),
+    "Report a bug": (
+        "Helps create a diagnostic report and opens AngelTune's GitHub issue page."
+    ),
+    "About AngelTune": (
+        "Shows AngelTune version, features, creator information, and disclaimer."
+    ),
+}
+
+SEARCH_ALIAS_GROUPS = {
+    "jack-o'-lanterns": ["jackolantern", "lanterns", "pumpkins", "kürbis", "kürbislaternen", "kuerbis"],
+    "christmas": ["weihnachten", "weihnachtsevent", "winter", "xmas", "holiday", "holiday2023",
+                  "snowhat", "snow pals", "snowmen", "geschenke", "rentiere", "schneemänner"],
+    "fps": ["fps", "frame rate", "framerate", "frame limit", "max fps"],
+    "resolution": ["resolution", "screen size", "display size", "width", "height"],
+    "volume": ["volume", "audio", "sound", "loudness"],
+    "hud": ["hud", "interface", "ui", "heads up display"],
+    "chat": ["chat", "message", "region filter"],
+    "text hat": ["text hat", "texthat", "hat text", "item text"],
+    "graphics": ["graphics", "visual", "quality", "render"],
+    "fullscreen": ["fullscreen", "borderless", "windowed", "display mode"],
+    "mouse": ["mouse", "sensitivity", "cursor"],
+    "voice": ["voice", "voice chat", "voip"],
+    "workshop": ["workshop", "ugc", "custom model"],
+    "condo": ["condo", "permissions", "home"],
+    "privacy": ["privacy", "presence", "rich presence"],
+    "backup": ["backup", "restore", "recovery"],
+}
+
+VERSION_HISTORY = [
+    (
+        "2.6",
+        [
+            "Events now has separate Christmas and Halloween panels and a read-only refresh button.",
+            "Green bars show collected items. Check marks show completed quests. Expand Details for IDs.",
+            "AngelTune checks for external edits before replacing a config and creates uniquely named backups.",
+            "Reload and file selection now warn about unsaved edits. Failed loads clear stale settings.",
+        ],
+    ),
+    (
+        "2.5",
+        [
+            "Config loading now supports UTF-8, UTF-8 BOM, UTF-16 LE/BE, and preserves the original encoding and line endings when saving.",
+            "Config detection and reload handling were hardened, including stale-editor prevention and external file change detection before overwrite.",
+            "Saving writes only changed known keys and uses safer backup/recovery handling, including backup compare, single-setting restore, cleanup, and crash recovery.",
+            "Added config diff, health check, compatibility check, unknown-key discovery, and value-source inspection tools.",
+            "Search/navigation now includes aliases, reliable target scrolling/highlighting, favorites folders, and config-key context actions.",
+            "Preset/profile changes can be previewed before saving, and Random Text Hat monitoring remains opt-in with no polling while disabled.",
+            "GitHub update checking is explicit opt-in at startup and now supports release notes plus ZIP asset discovery/download assistance.",
+            "Runtime UI behavior was improved with tooltips, keyboard shortcuts, compact mode, working UI scaling, and isolated dropdown mouse-wheel scrolling.",
+            "Recent Activity and diagnostics now keep meaningful config-change details, session grouping, and exported-file path handling.",
+        ],
+    ),
+    (
+        "2.4",
+        [
+            "Baseline public release before the v2.5 technical update.",
+        ],
+    ),
+]
+
+
+THEME_LABELS = {
+    "angel": "Angel",
+    "soft": "Angel Soft",
+    "dark": "Angel Dark",
+    "neon": "Angel Neon",
+    "default": "Default",
+}
+
+THEME_DESCRIPTIONS = {
+    "angel": "Original plum and pink AngelTune look.",
+    "soft": "Light blush pink with softer panels and contrast.",
+    "dark": "Deeper plum and near-black for a darker Angel look.",
+    "neon": "Dark purple with brighter pink and violet accents.",
+    "default": "Use the normal Windows / system ttk appearance.",
+}
+
+THEME_PALETTES = {
+    "angel": {
+        "bg": "#21151D",
+        "panel": "#32202A",
+        "panel2": "#422837",
+        "fg": "#FFEAF1",
+        "muted": "#DDAFC0",
+        "field": "#FFF1F5",
+        "field_fg": "#3B1E2A",
+        "accent": "#F07BA7",
+        "accent_hover": "#FF95BC",
+        "accent_dark": "#9D4268",
+        "button": "#6D304C",
+        "button_hover": "#88405F",
+        "border": "#B95D82",
+        "selection": "#F2A1BE",
+        "selection_fg": "#2D1720",
+    },
+    "soft": {
+        "bg": "#F7E8EE",
+        "panel": "#FFF4F8",
+        "panel2": "#F1D7E2",
+        "fg": "#432433",
+        "muted": "#8D6474",
+        "field": "#FFFFFF",
+        "field_fg": "#3B1E2A",
+        "accent": "#D85E91",
+        "accent_hover": "#EE7CA8",
+        "accent_dark": "#B34374",
+        "button": "#E8B3C8",
+        "button_hover": "#DC98B4",
+        "border": "#D88BAA",
+        "selection": "#F1A7C4",
+        "selection_fg": "#3B1E2A",
+    },
+    "dark": {
+        "bg": "#120B11",
+        "panel": "#1C111A",
+        "panel2": "#281724",
+        "fg": "#FFEAF4",
+        "muted": "#C28FA5",
+        "field": "#2F1B29",
+        "field_fg": "#FFEAF4",
+        "accent": "#FF6FA9",
+        "accent_hover": "#FF9CC3",
+        "accent_dark": "#8B315A",
+        "button": "#3A2031",
+        "button_hover": "#573047",
+        "border": "#71364F",
+        "selection": "#BD4B79",
+        "selection_fg": "#FFF5F9",
+    },
+    "neon": {
+        "bg": "#100819",
+        "panel": "#1A0D29",
+        "panel2": "#25123A",
+        "fg": "#FFF4FF",
+        "muted": "#D2A7F4",
+        "field": "#160B23",
+        "field_fg": "#FFF4FF",
+        "accent": "#FF4FD8",
+        "accent_hover": "#FF8BE8",
+        "accent_dark": "#8D33D8",
+        "button": "#3D1B5C",
+        "button_hover": "#59277F",
+        "border": "#B44CFF",
+        "selection": "#6B3DEB",
+        "selection_fg": "#FFFFFF",
+    },
+}
+
+BUILTIN_PROFILE_PRESETS = {
+    "Angel": {
+        "description": "Cute HUD styling with Angel pink UI colors.",
+        "hud_style": "Cute",
+        "colors_hex": {
+            "Inventory.Color": "#F07BA7",
+            "HUD.KeyPrompt.Color": "#F07BA7",
+            "Item.TextHatColor": "#F07BA7",
+        },
+    },
+    "Minimal HUD": {
+        "description": "Cuts down several HUD elements for a cleaner view.",
+        "game_vars": {
+            "HUD.EnableFloatingChat": False,
+            "HUD.PlayerNames.AlwaysShow": False,
+            "HUD.ShowLeaderboards": False,
+            "HUD.ShowAwards": False,
+            "HUD.KeyPrompt.Flash": False,
+        },
+    },
+    "Performance": {
+        "description": "Disables several optional visual effects that can cost performance.",
+        "game_vars": {
+            "Graphics.AOEnabled": False,
+            "Graphics.DecalsEnabled": False,
+            "Graphics.EnableWeatherParticles": False,
+            "Graphics.EnableWeatherScenery": False,
+            "Graphics.ShowMediaDynamicLights": False,
+            "Graphics.PlaceableDynamicLights": False,
+            "Graphics.GunFlashEnabled": False,
+        },
+    },
+    "Pretty": {
+        "description": "Enables several optional visual effects for a prettier presentation.",
+        "game_vars": {
+            "Graphics.AOEnabled": True,
+            "Graphics.DecalsEnabled": True,
+            "Graphics.EnableWeatherParticles": True,
+            "Graphics.EnableWeatherScenery": True,
+            "Graphics.ShowMediaDynamicLights": True,
+            "Graphics.PlaceableDynamicLights": True,
+            "Graphics.GunFlashEnabled": True,
+        },
+    },
+    "Streamer": {
+        "description": "Reduces a few chat/UI distractions while recording or streaming.",
+        "game_vars": {
+            "Chat.EnableGlobalChat": False,
+            "Chat.EnableURLs": False,
+            "HUD.EnableFloatingChat": False,
+        },
+    },
+}
 
 HUD_STYLES = {
     "Default": "NewEnumerator0",
@@ -40,6 +323,61 @@ DEFAULT_USER_SETTINGS_PATH = (
     / "GameUserSettings.ini"
 )
 
+
+def detect_tower_config_paths():
+    """Return the most likely active Tower Unite config pair.
+
+    Tower Unite normally uses WindowsNoEditor, but AngelTune also checks other
+    immediate platform config folders so it does not silently load an older
+    file if the active folder changes.
+    """
+    local = Path(os.environ.get("LOCALAPPDATA", ""))
+    base = local / "Tower" / "Saved" / "Config"
+
+    dirs = []
+    preferred_names = ("WindowsNoEditor", "Windows")
+    for name in preferred_names:
+        d = base / name
+        if d not in dirs:
+            dirs.append(d)
+
+    try:
+        if base.exists():
+            for d in base.iterdir():
+                if d.is_dir() and d not in dirs:
+                    dirs.append(d)
+    except OSError:
+        pass
+
+    candidates = []
+    for d in dirs:
+        game = d / "Game.ini"
+        gus = d / "GameUserSettings.ini"
+        existing = [p for p in (game, gus) if p.exists()]
+        if not existing:
+            continue
+        try:
+            newest = max(p.stat().st_mtime for p in existing)
+        except OSError:
+            newest = 0
+        # Prefer a complete pair, then the newest files on disk.
+        candidates.append((2 if len(existing) == 2 else 1, newest, game, gus))
+
+    if not candidates:
+        return DEFAULT_PATH, DEFAULT_USER_SETTINGS_PATH
+
+    candidates.sort(key=lambda item: (item[0], item[1]), reverse=True)
+    _complete, _mtime, game, gus = candidates[0]
+    return game, gus
+
+
+def file_modified_text(path):
+    try:
+        stamp = datetime.fromtimestamp(Path(path).stat().st_mtime)
+        return stamp.strftime("%Y-%m-%d %H:%M:%S")
+    except Exception:
+        return "not found"
+
 DISPLAY_MODE_LABELS = {
     "Fullscreen": "0",
     "Borderless Windowed": "1",
@@ -57,8 +395,21 @@ COMMON_RESOLUTIONS = [
     "3840 x 2160",
 ]
 
-APP_SETTINGS_DIR = (
+def application_install_dir():
+    """Directory beside AngelTune.exe, or beside the source file when developing."""
+    if getattr(sys, "frozen", False):
+        return Path(sys.executable).resolve().parent
+    return Path(__file__).resolve().parent
+
+
+INSTALL_DIR = application_install_dir()
+PORTABLE_FLAG_PATH = (Path(_check_folder.name) if CHECK_UI else INSTALL_DIR) / "portable.flag"
+PORTABLE_DATA_DIR = INSTALL_DIR / "AngelTune_Data"
+DEFAULT_APP_SETTINGS_DIR = (
     Path(os.environ.get("LOCALAPPDATA", str(Path.home()))) / "AngelTune"
+)
+APP_SETTINGS_DIR = (
+    PORTABLE_DATA_DIR if PORTABLE_FLAG_PATH.exists() else DEFAULT_APP_SETTINGS_DIR
 )
 APP_SETTINGS_FILE = APP_SETTINGS_DIR / "settings.json"
 
@@ -73,10 +424,39 @@ BUILTIN_COLOR_PRESETS = {
 }
 
 
+def version_tuple(value):
+    """Turn tags like v2.10, 2.9.1 or AngelTune-v3.0 into comparable numbers."""
+    match = re.search(r"(\d+(?:\.\d+)+)", str(value))
+    if not match:
+        return ()
+    return tuple(int(part) for part in match.group(1).split("."))
+
+
+def compare_versions(left, right):
+    """Return -1, 0 or 1 for numeric dotted versions."""
+    a = version_tuple(left)
+    b = version_tuple(right)
+    if not a or not b:
+        return 0
+    size = max(len(a), len(b))
+    a += (0,) * (size - len(a))
+    b += (0,) * (size - len(b))
+    return (a > b) - (a < b)
+
+
+def active_app_settings_dir():
+    return PORTABLE_DATA_DIR if PORTABLE_FLAG_PATH.exists() else DEFAULT_APP_SETTINGS_DIR
+
+
+def active_app_settings_file():
+    return active_app_settings_dir() / "settings.json"
+
+
 def load_app_settings():
     try:
-        if APP_SETTINGS_FILE.exists():
-            data = json.loads(APP_SETTINGS_FILE.read_text(encoding="utf-8"))
+        settings_file = active_app_settings_file()
+        if settings_file.exists():
+            data = json.loads(settings_file.read_text(encoding="utf-8"))
             if isinstance(data, dict):
                 return data
     except Exception:
@@ -86,8 +466,10 @@ def load_app_settings():
 
 def save_app_settings(data):
     try:
-        APP_SETTINGS_DIR.mkdir(parents=True, exist_ok=True)
-        APP_SETTINGS_FILE.write_text(
+        settings_dir = active_app_settings_dir()
+        settings_file = settings_dir / "settings.json"
+        settings_dir.mkdir(parents=True, exist_ok=True)
+        settings_file.write_text(
             json.dumps(data, ensure_ascii=False, indent=2),
             encoding="utf-8",
         )
@@ -240,9 +622,20 @@ TEXT_HAT_SYMBOLS = [
 ]
 TEXT_HAT_SYMBOL_MAP = dict(TEXT_HAT_SYMBOLS)
 
+# Game.ini retains the Holiday2023 namespace in the 2026 event.
+# Each entry is (exact saved name, display label, confirmed 2026 target).
+CHRISTMAS_QUESTS = (
+    ("Holiday2023.SnowHat", "Snow pal hats", 25),
+    ("Holiday2023.Presents", "Presents", 32),
+    ("Holiday2023.Reindeer", "Reindeer", 9),
+)
+CHRISTMAS_TARGET = sum(target for _, _, target in CHRISTMAS_QUESTS)
+
 HALLOWEEN_CHARACTER_TOTAL = 10
 HALLOWEEN_BONES_TOTAL = 10
 HALLOWEEN_PUPPY_TOTAL = 1
+HALLOWEEN_LANTERN_TOTAL = 131
+HALLOWEEN_LANTERN_KEY = "Halloween2020.JackOLantern"
 
 HALLOWEEN_CHARACTER_NAMES = [
     "Reggie",
@@ -267,6 +660,7 @@ HALLOWEEN_PROGRESS_ID_TO_NAME = {
     "EyeBat": "Luceyefer",
     "AngelEye": "Gabreyeal",
     "Spider": "Dire Chad",
+    "Brain": "Cerebrum Gigantus",
 }
 
 BACKUP_FOLDER_NAME = "AngelTune_Backups"
@@ -313,33 +707,110 @@ def is_tower_running():
 
 
 def read_text_preserving(path: Path):
+    """Read an Unreal config without losing its original text encoding.
+
+    Tower Unite/Unreal can write an INI as UTF-16 when Unicode characters are
+    present (for example in a Text Hat). Older AngelTune builds treated such
+    files as cp1252, which made every key look different because of embedded
+    NUL bytes. The UI then appeared to contain only defaults.
+    """
     data = path.read_bytes()
-    newline = "\r\n" if b"\r\n" in data else "\n"
-    if data.startswith(b"\xef\xbb\xbf"):
+
+    if data.startswith(b"\xff\xfe"):
+        encoding = "utf-16-le-bom"
+        text = data[2:].decode("utf-16-le")
+    elif data.startswith(b"\xfe\xff"):
+        encoding = "utf-16-be-bom"
+        text = data[2:].decode("utf-16-be")
+    elif data.startswith(b"\xef\xbb\xbf"):
         encoding = "utf-8-sig"
+        text = data.decode("utf-8-sig")
     else:
-        try:
-            data.decode("utf-8")
-            encoding = "utf-8"
-        except UnicodeDecodeError:
-            encoding = "cp1252"
-    return data.decode(encoding), encoding, newline
+        nul_ratio = (data.count(b"\x00") / len(data)) if data else 0.0
+        if nul_ratio > 0.20:
+            even_nuls = data[0::2].count(0)
+            odd_nuls = data[1::2].count(0)
+            if odd_nuls >= even_nuls:
+                encoding = "utf-16-le"
+                text = data.decode("utf-16-le")
+            else:
+                encoding = "utf-16-be"
+                text = data.decode("utf-16-be")
+        else:
+            try:
+                text = data.decode("utf-8")
+                encoding = "utf-8"
+            except UnicodeDecodeError:
+                text = data.decode("cp1252")
+                encoding = "cp1252"
+
+    newline = "\r\n" if "\r\n" in text else "\n"
+    return text, encoding, newline
 
 
-def write_text_preserving(path: Path, text: str, encoding: str, newline: str):
+def config_bytes(text, encoding):
+    # Reconstruct the exact input including its BOM and any mixed line endings.
+    if encoding == "utf-16-le-bom":
+        return b"\xff\xfe" + text.encode("utf-16-le")
+    if encoding == "utf-16-be-bom":
+        return b"\xfe\xff" + text.encode("utf-16-be")
+    return text.encode(encoding)
+
+
+def require_unchanged(path, expected):
+    try:
+        actual = path.read_bytes()
+    except FileNotFoundError:
+        actual = None
+    if actual != expected:
+        raise OSError(
+            f"{path.name} changed on disk or was moved. This file was not overwritten. "
+            "Review your edits, then reload the current file before saving again."
+        )
+
+
+def atomic_config_write(path, data, *, expected):
+    # Keep the temporary file on the same filesystem and close it before Windows replaces it.
+    target = path.resolve()
+    require_unchanged(target, expected)
+    temp = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            dir=target.parent, prefix=f".{target.name}.", suffix=".tmp", delete=False
+        ) as handle:
+            temp = Path(handle.name)
+            handle.write(data)
+            handle.flush()
+            os.fsync(handle.fileno())
+        if expected is not None:
+            shutil.copymode(target, temp)
+        require_unchanged(target, expected)
+        os.replace(temp, target)
+        temp = None
+    finally:
+        if temp is not None:
+            temp.unlink(missing_ok=True)
+
+
+def write_text_preserving(path, text, encoding, newline, *, original):
     normalized = text.replace("\r\n", "\n").replace("\r", "\n")
     if newline == "\r\n":
         normalized = normalized.replace("\n", "\r\n")
-    path.write_bytes(normalized.encode(encoding))
+    atomic_config_write(path, config_bytes(normalized, encoding),
+                        expected=config_bytes(original, encoding))
+    return normalized
 
 
 def parse_key_values(text):
     values = {}
-    for raw in text.replace("\r\n", "\n").split("\n"):
+    normalized = text.replace("\r\n", "\n").replace("\r", "\n")
+    for raw in normalized.split("\n"):
+        raw = raw.replace("\x00", "").lstrip("\ufeff")
         if not raw or raw.lstrip().startswith(("#", ";", "[")) or "=" not in raw:
             continue
         key, value = raw.split("=", 1)
-        values[key.strip()] = value.strip()
+        key = key.strip().lstrip("\ufeff")
+        values[key] = value.strip()
     return values
 
 
@@ -432,16 +903,151 @@ def parse_allowed_image_hosts(value):
 
 
 def parse_quest_progress(value):
+    """Read quest records without changing the saved value or counting duplicate IDs."""
     quests = []
-    if not value:
-        return quests
     pattern = re.compile(
-        r'\(Name="([^"]+)",State=([A-Z]+)(?:,ProgressIDs=\(([^)]*)\))?\)'
+        r'\(\s*Name\s*=\s*"([^"]+)"\s*,\s*State\s*=\s*([A-Z_0-9]+)'
+        r'(?:\s*,\s*ProgressIDs\s*=\s*\(([^)]*)\))?\s*\)', re.I
     )
-    for name, state, progress_blob in pattern.findall(value):
-        progress_ids = re.findall(r'"([^"]+)"', progress_blob or "")
-        quests.append({"name": name, "state": state, "progress_ids": progress_ids})
+    for name, state, blob in pattern.findall(value or ""):
+        ids = list(dict.fromkeys(re.findall(r'"([^"]+)"', blob)))
+        quests.append({"name": name, "state": state.upper(), "progress_ids": ids})
     return quests
+
+
+def christmas_progress(quests):
+    """Track item counts and the saved quest status separately."""
+    by_name = {q["name"]: q for q in quests}
+    rows = []
+    for key, label, target in CHRISTMAS_QUESTS:
+        quest = by_name.get(key)
+        state = quest["state"] if quest else None
+        count = len(quest["progress_ids"]) if quest else 0
+        # The game may omit the ID list after turn-in.
+        credit = target if state == "COMPLETED" else count
+        rows.append((label, target, state, count, credit))
+    completed = sum(state == "COMPLETED" for _, _, state, _, _ in rows)
+    found = sum(row[4] for row in rows)
+    known = any(row[2] is not None for row in rows)
+    comparable = known and all(count <= target for _, target, _, count, _ in rows)
+    percent = round(100 * found / CHRISTMAS_TARGET) if comparable else None
+    if not known:
+        summary = "No Holiday2023 quest data in this Game.ini."
+    elif percent is None:
+        summary = f"{completed} / {len(rows)} quests completed   ·   More IDs than expected. Check the Event Browser."
+    else:
+        summary = (f"{completed} / {len(rows)} quests completed   ·   "
+                   f"{found} / {CHRISTMAS_TARGET} items  ({percent}%)   ·   {CHRISTMAS_TARGET - found} left")
+    return rows, summary, percent
+
+
+class HoverTooltip:
+    """Small delayed hover help window for selected controls."""
+
+    def __init__(self, widget, text, delay=650, palette_getter=None):
+        self.widget = widget
+        self.text = str(text or "").strip()
+        self.delay = max(100, int(delay))
+        self.palette_getter = palette_getter
+        self._after_id = None
+        self._window = None
+
+        widget.bind("<Enter>", self._schedule, add="+")
+        widget.bind("<Leave>", self._hide, add="+")
+        widget.bind("<ButtonPress>", self._hide, add="+")
+
+    def _schedule(self, _event=None):
+        self._cancel()
+        if not self.text:
+            return
+        try:
+            self._after_id = self.widget.after(self.delay, self._show)
+        except Exception:
+            self._after_id = None
+
+    def _cancel(self):
+        if self._after_id is not None:
+            try:
+                self.widget.after_cancel(self._after_id)
+            except Exception:
+                pass
+            self._after_id = None
+
+    def _show(self):
+        self._after_id = None
+        if self._window is not None or not self.text:
+            return
+
+        try:
+            if not self.widget.winfo_exists():
+                return
+        except Exception:
+            return
+
+        try:
+            palette = (
+                self.palette_getter()
+                if callable(self.palette_getter)
+                else {}
+            )
+        except Exception:
+            palette = {}
+
+        bg = palette.get("panel2", "#FFF7FB")
+        fg = palette.get("fg", "#2B1A22")
+        border = palette.get("border", "#B95D82")
+
+        win = tk.Toplevel(self.widget)
+        win.wm_overrideredirect(True)
+        try:
+            win.wm_attributes("-topmost", True)
+        except Exception:
+            pass
+
+        label = tk.Label(
+            win,
+            text=self.text,
+            justify="left",
+            wraplength=360,
+            background=bg,
+            foreground=fg,
+            relief="solid",
+            borderwidth=1,
+            highlightthickness=1,
+            highlightbackground=border,
+            padx=9,
+            pady=7,
+        )
+        label.pack()
+
+        try:
+            win.update_idletasks()
+            x = self.widget.winfo_pointerx() + 14
+            y = self.widget.winfo_pointery() + 18
+            width = win.winfo_reqwidth()
+            height = win.winfo_reqheight()
+            screen_w = win.winfo_screenwidth()
+            screen_h = win.winfo_screenheight()
+
+            if x + width + 12 > screen_w:
+                x = max(8, screen_w - width - 12)
+            if y + height + 12 > screen_h:
+                y = max(8, self.widget.winfo_pointery() - height - 14)
+
+            win.wm_geometry(f"+{x}+{y}")
+        except Exception:
+            pass
+
+        self._window = win
+
+    def _hide(self, _event=None):
+        self._cancel()
+        if self._window is not None:
+            try:
+                self._window.destroy()
+            except Exception:
+                pass
+            self._window = None
 
 
 class ColorRow:
@@ -690,8 +1296,58 @@ class App(tk.Tk):
         self.minsize(1100, 700)
         self.geometry("1260x820")
 
-        self.path = tk.StringVar(value=str(DEFAULT_PATH))
-        self.user_settings_path = tk.StringVar(value=str(DEFAULT_USER_SETTINGS_PATH))
+        self._base_tk_scaling = float(self.tk.call("tk", "scaling"))
+        self._base_named_font_specs = {}
+        for font_name in (
+            "TkDefaultFont",
+            "TkTextFont",
+            "TkFixedFont",
+            "TkMenuFont",
+            "TkHeadingFont",
+            "TkCaptionFont",
+            "TkSmallCaptionFont",
+            "TkIconFont",
+            "TkTooltipFont",
+        ):
+            try:
+                font_obj = tkfont.nametofont(font_name, root=self)
+                actual = font_obj.actual()
+                self._base_named_font_specs[font_name] = {
+                    "size": int(actual.get("size", 9)),
+                    "family": str(actual.get("family", "Segoe UI")),
+                    "weight": str(actual.get("weight", "normal")),
+                    "slant": str(actual.get("slant", "roman")),
+                    "underline": int(actual.get("underline", 0)),
+                    "overstrike": int(actual.get("overstrike", 0)),
+                }
+            except Exception:
+                pass
+
+        self.app_settings = load_app_settings()
+        self.session_id = datetime.now().strftime("%Y%m%dT%H%M%S")
+        self._startup_phase = True
+        self._recovery_path = APP_SETTINGS_DIR / "recovery.json"
+        self._pending_recovery = self._load_recovery_state()
+        self._recovery_job = None
+
+        saved_game = self.app_settings.get("game_ini_path", "")
+        saved_gus = self.app_settings.get("game_user_settings_ini_path", "")
+        saved_game_path = Path(saved_game).expanduser() if saved_game else None
+        saved_gus_path = Path(saved_gus).expanduser() if saved_gus else None
+
+        if (
+            saved_game_path
+            and saved_gus_path
+            and saved_game_path.exists()
+            and saved_gus_path.exists()
+        ):
+            startup_game_path = saved_game_path
+            startup_gus_path = saved_gus_path
+        else:
+            startup_game_path, startup_gus_path = detect_tower_config_paths()
+
+        self.path = tk.StringVar(value=str(startup_game_path))
+        self.user_settings_path = tk.StringVar(value=str(startup_gus_path))
 
         self.loaded_path = None
         self.original_text = ""
@@ -711,8 +1367,22 @@ class App(tk.Tk):
         self._suppress_dirty = True
         self._loaded_snapshot = None
 
-        self.app_settings = load_app_settings()
         self.favorite_ids = set(self.app_settings.get("favorites", []))
+        raw_favorite_folders = self.app_settings.get("favorite_folders", {})
+        self.favorite_folders = (
+            dict(raw_favorite_folders) if isinstance(raw_favorite_folders, dict) else {}
+        )
+        for favorite_id in self.favorite_ids:
+            self.favorite_folders.setdefault(favorite_id, "General")
+        stored_folder_names = self.app_settings.get("favorite_folder_names", ["General"])
+        self.favorite_folder_names = {
+            str(name).strip() for name in stored_folder_names
+            if str(name).strip()
+        }
+        self.favorite_folder_names.add("General")
+        self.favorite_folder_filter_var = tk.StringVar(value="All folders")
+        self.favorite_add_folder_var = tk.StringVar(value="General")
+        self._favorite_visible = []
         self.custom_color_presets = dict(self.app_settings.get("color_presets", {}))
 
         self.vars = {}
@@ -739,11 +1409,16 @@ class App(tk.Tk):
         )
 
         # Scroll/search bookkeeping.
+        self._tooltips = []
+        self._auto_tooltip_widget_ids = set()
         self.tab_infos = {}
         self._current_tab_name = None
         self.search_records = []
         self.search_var = tk.StringVar()
         self.search_tab_filter = tk.StringVar(value="All tabs")
+        self.config_value_source_var = tk.StringVar(
+            value="Value source: search for a setting to inspect it."
+        )
         self.favorite_option_var = tk.StringVar()
         self.preset_var = tk.StringVar()
         self.preset_paths = {}
@@ -767,6 +1442,7 @@ class App(tk.Tk):
 
         self.color_preset_var = tk.StringVar(value="Angel Pink")
 
+        self.config_source_status = tk.StringVar(value="Config source: not loaded")
         self.dashboard_config = tk.StringVar(value="Config files not loaded yet")
         self.dashboard_hud = tk.StringVar(value="HUD: -")
         self.dashboard_resolution = tk.StringVar(value="Resolution: -")
@@ -774,18 +1450,902 @@ class App(tk.Tk):
         self.dashboard_backup = tk.StringVar(value="Latest backup: -")
         self.dashboard_health = tk.StringVar(value="Health: not checked")
 
-        self.ui_theme = "angel"
+        self.home_configs_value = tk.StringVar(value="Not loaded")
+        self.home_hud_value = tk.StringVar(value="-")
+        self.home_resolution_value = tk.StringVar(value="-")
+        self.home_text_hat_value = tk.StringVar(value="-")
+        self.home_backup_value = tk.StringVar(value="No backups yet")
+        self.home_health_value = tk.StringVar(value="Not checked")
+
+        # Personality messages are enabled by default on a fresh install.
+        # If the user disables them, functionality stays identical while
+        # playful personality helper copy switches to neutral wording.
+        self.personality_enabled = tk.BooleanVar(
+            value=bool(self.app_settings.get("personality_enabled", True))
+        )
+        self.show_startup_warning = tk.BooleanVar(
+            value=bool(self.app_settings.get("show_startup_warning", True))
+        )
+        self.gremlin_status = tk.StringVar(
+            value=(
+                random.choice(GREMLIN_MESSAGES)
+                if self.personality_enabled.get()
+                else "Personality messages disabled."
+            )
+        )
+        self.home_personality_tagline = tk.StringVar()
+        self.home_personality_subtagline = tk.StringVar()
+        self.home_safe_scope_text = tk.StringVar()
+
+        self.compact_mode = tk.BooleanVar(
+            value=bool(self.app_settings.get("compact_mode", False))
+        )
+        try:
+            stored_scale = int(self.app_settings.get("ui_scale_percent", 100))
+        except Exception:
+            stored_scale = 100
+        if stored_scale not in {90, 100, 110, 125, 150}:
+            stored_scale = 100
+        self.ui_scale_var = tk.StringVar(value=f"{stored_scale}%")
+        self.portable_mode_var = tk.BooleanVar(value=PORTABLE_FLAG_PATH.exists())
+        self.developer_mode = tk.BooleanVar(
+            value=bool(self.app_settings.get("developer_mode", False))
+        )
+        try:
+            keep_backups = int(self.app_settings.get("backup_keep_auto", 20))
+        except Exception:
+            keep_backups = 20
+        self.backup_keep_auto = tk.IntVar(value=max(1, min(500, keep_backups)))
+        self.auto_cleanup_backups = tk.BooleanVar(
+            value=bool(self.app_settings.get("auto_cleanup_backups", False))
+        )
+
+        self.external_watch_status = tk.StringVar(value="External change watch: waiting for config load")
+        self._known_file_mtimes = {}
+        self._external_change_detected = False
+        self._external_alert_state = {}
+        self._external_watch_job = None
+        self._closing = False
+
+        self.compatibility_status_var = tk.StringVar(value="Compatibility check: not run")
+        self.discovery_summary_var = tk.StringVar(value="Discovery mode is off.")
+        self.compatibility_report_text = ""
+        self._unknown_key_rows = []
+
+        # Apply UI scaling before most widgets are created.
+        self._apply_ui_scale_runtime()
+
+        raw_pins = self.app_settings.get("pinned_quick_actions", DEFAULT_PINNED_ACTIONS)
+        self.pinned_quick_actions = [
+            str(item) for item in raw_pins if isinstance(item, str)
+        ][:6] or list(DEFAULT_PINNED_ACTIONS)
+
+        raw_activity = self.app_settings.get("recent_activity", [])
+        self.recent_activity = [
+            item for item in raw_activity
+            if isinstance(item, dict) and "message" in item
+        ][:25]
+
+        self.custom_profile_presets = dict(
+            self.app_settings.get("profile_presets", {})
+        )
+        self.profile_preset_var = tk.StringVar(value="Angel")
+        self.profile_preset_description = tk.StringVar(
+            value=BUILTIN_PROFILE_PRESETS["Angel"]["description"]
+        )
+
+        self.event_browser_choice = tk.StringVar(value="Christmas")
+        self.event_browser_summary = tk.StringVar(
+            value="Load Game.ini to browse seasonal events."
+        )
+        self.event_groups = {}
+        self.halloween_completion_var = tk.StringVar(
+            value="Halloween completion: 0%"
+        )
+
+        # GitHub update checker. It performs one short request on startup when
+        # enabled; there is no continuous background polling.
+        # Automatic update checks are opt-in. Older AngelTune versions may
+        # have stored this as True while the feature defaulted to ON, so do not
+        # inherit that old value unless the user has explicitly opted in under
+        # the new OFF-by-default behavior.
+        update_check_opted_in = bool(
+            self.app_settings.get("update_check_explicit_opt_in", False)
+        )
+        update_check_enabled = (
+            bool(self.app_settings.get("check_updates_on_startup", False))
+            if update_check_opted_in
+            else False
+        )
+        self.check_updates_on_startup = tk.BooleanVar(
+            value=update_check_enabled
+        )
+        self.update_status = tk.StringVar(value="Update check not run yet")
+        self.latest_release_version = ""
+        self.latest_release_url = GITHUB_LATEST_RELEASE_URL
+        self.latest_release_notes = ""
+        self.latest_release_asset_url = ""
+        self.latest_release_asset_name = ""
+        self._update_check_running = False
+
+        # Migrate old ON-by-default preferences to the new explicit opt-in model.
+        if not update_check_opted_in and self.app_settings.get(
+            "check_updates_on_startup", False
+        ):
+            migrated = dict(self.app_settings)
+            migrated["check_updates_on_startup"] = False
+            self.app_settings = migrated
+            save_app_settings(migrated)
+
+        stored_theme = str(
+            self.app_settings.get("ui_theme", "angel")
+        ).strip().lower()
+        if stored_theme not in THEME_LABELS:
+            stored_theme = "angel"
+        self.ui_theme = stored_theme
         self.default_ttk_theme = ttk.Style().theme_use()
 
         self._build_ui()
+        self._install_keyboard_shortcuts()
         self._install_change_tracking()
         self._suppress_dirty = False
         self._set_clean_baseline()
         self.apply_ui_theme()
         self.protocol("WM_DELETE_WINDOW", self._on_close)
-        self.after(60, self.show_startup_disclaimer)
-        if DEFAULT_PATH.exists() or DEFAULT_USER_SETTINGS_PATH.exists():
-            self.after(180, self.load_files)
+
+        if CHECK_UI:
+            return
+
+        # Load the actual files first so the UI never sits on placeholder/default
+        # values while the startup dialogs are being shown.
+        if Path(self.path.get()).exists() or Path(self.user_settings_path.get()).exists():
+            self.after(60, self.load_files)
+        self.after(350, self._startup_dialog_flow)
+
+        # One GitHub request after startup, only when the user allows it.
+        if self.check_updates_on_startup.get():
+            self.after(1400, lambda: self.check_for_updates(silent=True))
+
+        # Local file stat polling only; no network or process monitor is involved.
+        self.after(1800, self._start_external_change_watch)
+
+    def add_tooltip(self, widget, text, delay=650):
+        """Attach delayed hover help without replacing existing widget bindings."""
+        if widget is None or not text:
+            return widget
+        tip = HoverTooltip(
+            widget,
+            text,
+            delay=delay,
+            palette_getter=self._current_theme_palette,
+        )
+        self._tooltips.append(tip)
+        return widget
+
+    def _ui_scale_percent(self):
+        try:
+            pct = int(str(self.ui_scale_var.get()).replace("%", "").strip())
+        except Exception:
+            pct = 100
+        return max(75, min(200, pct))
+
+    def _ui_scale_factor(self):
+        return self._ui_scale_percent() / 100.0
+
+    def _scaled_metric(self, value, minimum=1):
+        return max(minimum, int(round(float(value) * self._ui_scale_factor())))
+
+    def _ui_font(self, size, weight="normal", family=None):
+        base = self._base_named_font_specs.get("TkDefaultFont", {})
+        font_family = family or base.get("family", "Segoe UI")
+        scaled_size = self._scaled_metric(size, minimum=1)
+        parts = [font_family, scaled_size]
+        if weight and weight != "normal":
+            parts.append(weight)
+        return tuple(parts)
+
+    def _apply_ui_scale_runtime(self):
+        """Apply AngelTune's user scale explicitly instead of relying on Tk scaling alone."""
+        pct = self._ui_scale_percent()
+        factor = pct / 100.0
+
+        # Keep Windows/Tk native DPI scaling as the baseline. Changing tk scaling
+        # at runtime is inconsistent for already-created ttk widgets.
+        try:
+            self.tk.call("tk", "scaling", self._base_tk_scaling)
+        except Exception:
+            pass
+
+        for font_name, spec in self._base_named_font_specs.items():
+            try:
+                font_obj = tkfont.nametofont(font_name, root=self)
+                base_size = int(spec.get("size", 9))
+                if base_size < 0:
+                    scaled_size = -max(1, int(round(abs(base_size) * factor)))
+                else:
+                    scaled_size = max(1, int(round(base_size * factor)))
+                font_obj.configure(
+                    family=spec.get("family", "Segoe UI"),
+                    size=scaled_size,
+                    weight=spec.get("weight", "normal"),
+                    slant=spec.get("slant", "roman"),
+                    underline=spec.get("underline", 0),
+                    overstrike=spec.get("overstrike", 0),
+                )
+            except Exception:
+                pass
+
+    def _apply_ui_scale_style_overrides(self, style):
+        """Force existing ttk controls and AngelTune custom styles to follow UI scale."""
+        default_spec = self._base_named_font_specs.get("TkDefaultFont", {})
+        default_size = abs(int(default_spec.get("size", 9))) or 9
+        default_weight = default_spec.get("weight", "normal")
+
+        style_fonts = {
+            ".": (default_size, default_weight),
+            "TLabel": (default_size, default_weight),
+            "TButton": (default_size, default_weight),
+            "TCheckbutton": (default_size, default_weight),
+            "TRadiobutton": (default_size, default_weight),
+            "TEntry": (default_size, default_weight),
+            "TCombobox": (default_size, default_weight),
+            "TSpinbox": (default_size, default_weight),
+            "TLabelframe.Label": (default_size, "normal"),
+            "TNotebook.Tab": (default_size, default_weight),
+            "Treeview": (default_size, default_weight),
+            "Treeview.Heading": (default_size, "bold"),
+            "Hero.TLabel": (20, "bold"),
+            "HeroSub.TLabel": (10, "normal"),
+            "HomeHeroTitle.TLabel": (22, "bold"),
+            "HomeHeroSub.TLabel": (11, "bold"),
+            "HomeHeroMeta.TLabel": (8, "bold"),
+            "HomeTiny.TLabel": (9, "normal"),
+            "HomeStatus.TLabel": (10, "bold"),
+            "HomeCardTitle.TLabel": (8, "bold"),
+            "HomeCardValue.TLabel": (11, "bold"),
+            "HomeCardHint.TLabel": (8, "normal"),
+            "HomeFooterTitle.TLabel": (10, "bold"),
+            "Experimental.TLabel": (8, "bold"),
+            "SearchHighlight.TLabelframe.Label": (9, "bold"),
+        }
+
+        for style_name, (size, weight) in style_fonts.items():
+            try:
+                style.configure(style_name, font=self._ui_font(size, weight))
+            except Exception:
+                pass
+
+    def _refresh_scaled_layout(self):
+        try:
+            self.update_idletasks()
+        except Exception:
+            return
+
+        for info in self.tab_infos.values():
+            try:
+                canvas = info.get("canvas")
+                if canvas is not None:
+                    canvas.configure(scrollregion=canvas.bbox("all"))
+            except Exception:
+                pass
+
+    def _apply_ui_scale_setting(self):
+        self._apply_ui_scale_runtime()
+        self._save_tool_settings()
+        self.apply_ui_theme()
+        self.after(20, self._refresh_scaled_layout)
+        self.status.set(f"UI scale set to {self.ui_scale_var.get()} and applied.")
+        self._log_activity(f"UI scale changed to {self.ui_scale_var.get()}.")
+
+    def _toggle_compact_mode(self):
+        self._save_tool_settings()
+        self.apply_ui_theme()
+        self.after(20, self._refresh_scaled_layout)
+        self.status.set(
+            "Compact mode enabled." if self.compact_mode.get() else "Compact mode disabled."
+        )
+
+    def _apply_compact_styles(self, style):
+        compact = bool(self.compact_mode.get())
+
+        def pair(x, y):
+            return (self._scaled_metric(x, 0), self._scaled_metric(y, 0))
+
+        try:
+            style.configure(
+                "TButton",
+                padding=pair(5, 2) if compact else pair(7, 4),
+            )
+            style.configure(
+                "Accent.TButton",
+                padding=pair(6, 3) if compact else pair(9, 5),
+            )
+            style.configure(
+                "TNotebook.Tab",
+                padding=pair(5, 3) if compact else pair(6, 5),
+            )
+            style.configure(
+                "TCheckbutton",
+                padding=pair(0, 1) if compact else pair(0, 3),
+            )
+            style.configure(
+                "Treeview",
+                rowheight=self._scaled_metric(21 if compact else 25),
+            )
+            style.configure("Experimental.TLabel", padding=pair(6, 2))
+            style.configure("SearchHighlight.TCheckbutton", padding=pair(6, 4))
+            style.configure("SearchHighlight.TButton", padding=pair(7, 4))
+            style.configure("SearchHighlight.TLabel", padding=pair(5, 3))
+        except Exception:
+            pass
+
+    def _toggle_portable_mode(self):
+        enable = bool(self.portable_mode_var.get())
+        self._save_tool_settings()
+        try:
+            if enable:
+                PORTABLE_FLAG_PATH.write_text(
+                    "AngelTune portable mode enabled. Remove this file to use AppData again.\n",
+                    encoding="utf-8",
+                )
+                PORTABLE_DATA_DIR.mkdir(parents=True, exist_ok=True)
+                target = PORTABLE_DATA_DIR / "settings.json"
+                target.write_text(
+                    json.dumps(self.app_settings, ensure_ascii=False, indent=2),
+                    encoding="utf-8",
+                )
+                messagebox.showinfo(
+                    APP_NAME,
+                    "Portable mode will be used after AngelTune restarts.\n\n"
+                    "Settings and crash recovery will then use the AngelTune_Data folder beside the EXE.",
+                )
+            else:
+                DEFAULT_APP_SETTINGS_DIR.mkdir(parents=True, exist_ok=True)
+                target = DEFAULT_APP_SETTINGS_DIR / "settings.json"
+                target.write_text(
+                    json.dumps(self.app_settings, ensure_ascii=False, indent=2),
+                    encoding="utf-8",
+                )
+                if PORTABLE_FLAG_PATH.exists():
+                    PORTABLE_FLAG_PATH.unlink()
+                messagebox.showinfo(
+                    APP_NAME,
+                    "Portable mode will be disabled after AngelTune restarts.\n\n"
+                    "Settings will use the normal AppData location again.",
+                )
+            self._log_activity(
+                "Portable mode requested for next restart: " + ("on" if enable else "off")
+            )
+        except Exception as exc:
+            self.portable_mode_var.set(PORTABLE_FLAG_PATH.exists())
+            messagebox.showerror(APP_NAME, f"Could not change portable mode:\n{exc}")
+
+    def _install_keyboard_shortcuts(self):
+        self.bind_all("<Control-s>", lambda _e: self._shortcut_call(self.save_changes), add="+")
+        self.bind_all("<Control-r>", lambda _e: self._shortcut_call(self.load_files), add="+")
+        self.bind_all("<Control-f>", self._shortcut_find, add="+")
+        self.bind_all("<Control-b>", lambda _e: self._shortcut_call(self.create_manual_backup), add="+")
+        self.bind_all("<Control-p>", lambda _e: self._shortcut_call(self.show_config_diff_viewer), add="+")
+        self.bind_all("<Control-z>", self._shortcut_undo, add="+")
+
+    def _shortcut_call(self, callback):
+        try:
+            callback()
+        except Exception:
+            pass
+        return "break"
+
+    def _shortcut_find(self, _event=None):
+        try:
+            self.search_box.focus_set()
+            self.search_box.selection_range(0, tk.END)
+        except Exception:
+            pass
+        return "break"
+
+    def _shortcut_undo(self, event=None):
+        try:
+            cls = event.widget.winfo_class() if event is not None else ""
+        except Exception:
+            cls = ""
+        if cls in {"Entry", "TEntry", "Text", "Spinbox", "TSpinbox", "Combobox", "TCombobox"}:
+            return None
+        self.undo_since_load()
+        return "break"
+
+    def _bind_setting_context(self, widget, rec):
+        def bind_one(target):
+            try:
+                target.bind(
+                    "<Button-3>",
+                    lambda event, record=rec: self._show_setting_context_menu(event, record),
+                    add="+",
+                )
+                for child in target.winfo_children():
+                    bind_one(child)
+            except Exception:
+                pass
+        bind_one(widget)
+
+    def _normalized_record_key(self, rec):
+        key = str(rec.get("key", "") or "")
+        if key.startswith("GameUserSettings:"):
+            return "GameUserSettings.ini", key.split(":", 1)[1]
+        return "Game.ini", key
+
+    def _value_source_for_record(self, rec):
+        source_file, key = self._normalized_record_key(rec)
+        if not key:
+            return "Value source: section / navigation item"
+        if "/" in key:
+            return f"Value source: {source_file} helper group"
+
+        changed_game, changed_gus = self._changed_editor_keys()
+        if source_file == "GameUserSettings.ini":
+            if key in changed_gus:
+                return f"Value source: unsaved editor change - originally {source_file}"
+            if key in self.user_settings_values:
+                return f"Value source: loaded from {source_file}"
+            return f"Value source: game/default state - {key} is not present in {source_file}"
+
+        if key in changed_game:
+            return f"Value source: unsaved editor change - originally {source_file}"
+        if key in self.values:
+            return f"Value source: loaded from {source_file}"
+        return f"Value source: game/default state - {key} is not present in {source_file}"
+
+    def _current_value_for_record(self, rec):
+        source_file, key = self._normalized_record_key(rec)
+        try:
+            if source_file == "GameUserSettings.ini":
+                var = self.gus_vars.get(key)
+                return var.get() if var is not None else self.user_settings_values.get(key, "<not present>")
+            if key == "HUD.Mode":
+                return self.hud_style.get()
+            if key in self.vars:
+                return self.vars[key].get()
+            if key in self.volume_vars:
+                return self.volume_vars[key].get()
+            if key in self.color_rows:
+                return self.color_rows[key].value()
+            return self.values.get(key, "<not present>")
+        except Exception:
+            return "<unavailable>"
+
+    def copy_config_key(self, rec):
+        _source, key = self._normalized_record_key(rec)
+        if not key:
+            return
+        try:
+            self.clipboard_clear()
+            self.clipboard_append(key)
+            self.status.set(f"Copied config key: {key}")
+        except Exception:
+            pass
+
+    def _show_setting_context_menu(self, event, rec):
+        _source, key = self._normalized_record_key(rec)
+        if not key:
+            return
+        self.config_value_source_var.set(self._value_source_for_record(rec))
+        menu = tk.Menu(self, tearoff=0)
+        menu.add_command(label="Copy config key", command=lambda: self.copy_config_key(rec))
+        menu.add_command(
+            label="Copy current value",
+            command=lambda: self._copy_text_value(self._current_value_for_record(rec)),
+        )
+        menu.add_separator()
+        menu.add_command(
+            label="Add to Favorites",
+            command=lambda: self._add_record_to_favorites(rec),
+        )
+        menu.add_command(
+            label=self._value_source_for_record(rec),
+            state="disabled",
+        )
+        try:
+            menu.tk_popup(event.x_root, event.y_root)
+        finally:
+            try:
+                menu.grab_release()
+            except Exception:
+                pass
+
+    def _copy_text_value(self, value):
+        try:
+            self.clipboard_clear()
+            self.clipboard_append(str(value))
+            self.status.set("Copied value to clipboard.")
+        except Exception:
+            pass
+
+    def _add_record_to_favorites(self, rec):
+        display = rec.get("display", "")
+        if not display:
+            return
+        folder = self._favorite_target_folder()
+        self.favorite_ids.add(display)
+        self.favorite_folders[display] = folder
+        self._save_tool_settings()
+        self._refresh_favorites_ui()
+        self.status.set(f'Added favorite to {folder}: {rec.get("label", display)}')
+
+    def _load_recovery_state(self):
+        try:
+            if self._recovery_path.exists():
+                data = json.loads(self._recovery_path.read_text(encoding="utf-8"))
+                return data if isinstance(data, dict) else None
+        except Exception:
+            pass
+        return None
+
+    def _schedule_recovery_write(self):
+        if self._suppress_dirty or not self.is_dirty:
+            return
+        if self._recovery_job is not None:
+            try:
+                self.after_cancel(self._recovery_job)
+            except Exception:
+                pass
+        self._recovery_job = self.after(500, self._write_recovery_state)
+
+    def _write_recovery_state(self):
+        self._recovery_job = None
+        if not self.is_dirty:
+            return
+        try:
+            self._recovery_path.parent.mkdir(parents=True, exist_ok=True)
+            payload = {
+                "saved_at": datetime.now().isoformat(timespec="seconds"),
+                "app_version": APP_VERSION,
+                "game_ini_path": str(self.loaded_path or self.path.get()),
+                "game_user_settings_ini_path": str(self.loaded_user_settings_path or self.user_settings_path.get()),
+                "snapshot": self._capture_editor_snapshot(),
+            }
+            self._recovery_path.write_text(
+                json.dumps(payload, ensure_ascii=False, indent=2, default=str),
+                encoding="utf-8",
+            )
+        except Exception:
+            pass
+
+    def _clear_recovery_state(self):
+        if self._recovery_job is not None:
+            try:
+                self.after_cancel(self._recovery_job)
+            except Exception:
+                pass
+            self._recovery_job = None
+        try:
+            if self._recovery_path.exists():
+                self._recovery_path.unlink()
+        except Exception:
+            pass
+
+    def _offer_crash_recovery(self):
+        recovery = self._pending_recovery
+        self._pending_recovery = None
+        if not isinstance(recovery, dict):
+            return
+        snapshot = recovery.get("snapshot")
+        if not isinstance(snapshot, dict):
+            self._clear_recovery_state()
+            return
+
+        saved_at = str(recovery.get("saved_at", "unknown time"))
+        restore = messagebox.askyesno(
+            "AngelTune - Crash recovery",
+            "AngelTune found an unsaved editor recovery snapshot from a previous session.\n\n"
+            f"Saved: {saved_at}\n\nRestore those unsaved editor changes?",
+            parent=self,
+        )
+        if restore:
+            self._restore_editor_snapshot(snapshot)
+            self.is_dirty = True
+            self._update_window_title()
+            self.status.set("Crash recovery restored unsaved editor changes.")
+            self._log_activity("Crash recovery restored unsaved editor changes.")
+            self._schedule_recovery_write()
+        else:
+            self._clear_recovery_state()
+
+    def _remember_loaded_mtimes(self):
+        mtimes = {}
+        for path in [self.loaded_path, self.loaded_user_settings_path]:
+            if path and Path(path).exists():
+                try:
+                    mtimes[str(Path(path).resolve())] = Path(path).stat().st_mtime_ns
+                except Exception:
+                    pass
+        self._known_file_mtimes = mtimes
+        self._external_change_detected = False
+        self._external_alert_state = {}
+        if mtimes:
+            self.external_watch_status.set("External change watch: active")
+        else:
+            self.external_watch_status.set("External change watch: waiting for config load")
+
+    def _start_external_change_watch(self):
+        if self._closing:
+            return
+        self._check_external_changes()
+
+    def _check_external_changes(self):
+        if self._closing:
+            return
+        changed = []
+        for path in [self.loaded_path, self.loaded_user_settings_path]:
+            if not path or not Path(path).exists():
+                continue
+            p = Path(path)
+            try:
+                resolved = str(p.resolve())
+                current = p.stat().st_mtime_ns
+            except Exception:
+                continue
+            previous = self._known_file_mtimes.get(resolved)
+            if previous is None:
+                self._known_file_mtimes[resolved] = current
+                continue
+            if current != previous:
+                last_alerted = self._external_alert_state.get(resolved)
+                self._known_file_mtimes[resolved] = current
+                if last_alerted != current:
+                    self._external_alert_state[resolved] = current
+                    changed.append(p)
+
+        if changed:
+            self._external_change_detected = True
+            names = ", ".join(p.name for p in changed)
+            self.external_watch_status.set(f"External change detected: {names}")
+            self.status.set(f"Config changed on disk outside AngelTune: {names}")
+            self._log_activity(f"External config change detected: {names}.")
+            reload_now = messagebox.askyesno(
+                "AngelTune - Config changed on disk",
+                f"{names} changed outside AngelTune.\n\n"
+                + ("You currently have unsaved editor changes. Reloading will discard them.\n\n" if self.is_dirty else "")
+                + "Reload the config files now?",
+                parent=self,
+            )
+            if reload_now:
+                self.load_files(confirmed=True)
+
+        if not self._closing:
+            self._external_watch_job = self.after(3000, self._check_external_changes)
+
+    def _known_config_key_sets(self):
+        game = set(self.vars) | set(self.volume_vars) | set(self.color_rows) | {"HUD.Mode", "Chat.RegionFilters"}
+        gus = set(self.gus_vars)
+        for rec in self.search_records:
+            raw = str(rec.get("key", "") or "")
+            if not raw:
+                continue
+            if raw.startswith("GameUserSettings:"):
+                key = raw.split(":", 1)[1]
+                if "/" not in key:
+                    gus.add(key)
+            elif "/" not in raw:
+                game.add(raw)
+        return game, gus
+
+    def _compatibility_report(self):
+        known_game, known_gus = self._known_config_key_sets()
+        present_game = set(self.values)
+        present_gus = set(self.user_settings_values)
+        matched_game = present_game & known_game
+        matched_gus = present_gus & known_gus
+        unknown_game = sorted(present_game - known_game, key=str.lower)
+        unknown_gus = sorted(present_gus - known_gus, key=str.lower)
+        tower_version = self.user_settings_values.get("TowerVersion", "not present")
+        lines = [
+            "AngelTune Config Compatibility Check",
+            "====================================",
+            f"TowerVersion: {tower_version}",
+            f"Game.ini known keys matched: {len(matched_game)}",
+            f"GameUserSettings.ini known keys matched: {len(matched_gus)}",
+            f"Unknown-to-AngelTune Game.ini keys: {len(unknown_game)}",
+            f"Unknown-to-AngelTune GameUserSettings.ini keys: {len(unknown_gus)}",
+            "",
+            "Unknown keys are informational and do not mean the config is broken.",
+            "They can appear when Tower Unite adds settings AngelTune does not expose yet.",
+        ]
+        if not matched_game and not matched_gus:
+            summary = "Compatibility: no known AngelTune keys matched - check the selected files."
+        else:
+            summary = (
+                f"Compatibility: {len(matched_game) + len(matched_gus)} known keys matched, "
+                f"{len(unknown_game) + len(unknown_gus)} unknown key(s)."
+            )
+        return summary, "\n".join(lines), unknown_game, unknown_gus
+
+    def run_compatibility_check(self, show_dialog=True):
+        if not self.loaded_path and not self.loaded_user_settings_path:
+            if show_dialog:
+                messagebox.showinfo(APP_NAME, "Load the config files first.")
+            return
+        summary, report, _ug, _uu = self._compatibility_report()
+        self.compatibility_status_var.set(summary)
+        self.compatibility_report_text = report
+        self._refresh_unknown_keys_explorer()
+        if show_dialog:
+            self._show_text_window("AngelTune - Config compatibility", report, width=88, height=24)
+            self._log_activity("Config compatibility check run.")
+
+    def _refresh_unknown_keys_explorer(self):
+        if not hasattr(self, "unknown_keys_tree"):
+            return
+        for item in self.unknown_keys_tree.get_children():
+            self.unknown_keys_tree.delete(item)
+        self._unknown_key_rows = []
+
+        if not self.developer_mode.get():
+            self.discovery_summary_var.set("Discovery mode is off. Enable it to inspect unknown keys.")
+            return
+
+        _summary, _report, unknown_game, unknown_gus = self._compatibility_report()
+        seen = set(self.app_settings.get("discovery_seen_unknown_keys", []))
+        for source, keys in [("Game.ini", unknown_game), ("GameUserSettings.ini", unknown_gus)]:
+            for key in keys:
+                token = f"{source}:{key}"
+                status = "NEW" if token not in seen else "seen"
+                iid = self.unknown_keys_tree.insert("", "end", values=(source, key, status))
+                self._unknown_key_rows.append((iid, source, key, token))
+        new_count = sum(1 for _iid, _source, _key, token in self._unknown_key_rows if token not in seen)
+        self.discovery_summary_var.set(
+            f"Unknown keys: {len(self._unknown_key_rows)} total, {new_count} new since marked seen."
+        )
+
+    def _toggle_developer_mode(self):
+        self._save_tool_settings()
+        self._refresh_unknown_keys_explorer()
+        self.status.set(
+            "Developer / discovery mode enabled." if self.developer_mode.get()
+            else "Developer / discovery mode disabled."
+        )
+
+    def copy_selected_unknown_key(self):
+        selection = getattr(self, "unknown_keys_tree", None)
+        if selection is None:
+            return
+        picked = self.unknown_keys_tree.selection()
+        if not picked:
+            return
+        values = self.unknown_keys_tree.item(picked[0], "values")
+        if len(values) >= 2:
+            self._copy_text_value(values[1])
+
+    def mark_unknown_keys_seen(self):
+        tokens = [token for _iid, _source, _key, token in self._unknown_key_rows]
+        data = dict(self.app_settings)
+        data["discovery_seen_unknown_keys"] = sorted(set(tokens))
+        self.app_settings = data
+        save_app_settings(data)
+        self._refresh_unknown_keys_explorer()
+        self.status.set("Current unknown-key set marked as seen.")
+
+    def _snapshot_change_rows_between(self, before, after):
+        rows = []
+        def add(source, key, old, new):
+            if old != new:
+                rows.append((source, key, old, new))
+
+        add("Game.ini", "HUD.Mode", before.get("hud_style"), after.get("hud_style"))
+        add("GameUserSettings.ini", "Display mode", before.get("display_mode"), after.get("display_mode"))
+        add("GameUserSettings.ini", "Resolution preset", before.get("resolution_preset"), after.get("resolution_preset"))
+
+        for section, source in [
+            ("game_vars", "Game.ini"),
+            ("colors", "Game.ini"),
+            ("volumes_percent", "Game.ini"),
+            ("game_user_settings_vars", "GameUserSettings.ini"),
+            ("region_filters", "Game.ini"),
+        ]:
+            old_values = before.get(section, {}) or {}
+            new_values = after.get(section, {}) or {}
+            for key in sorted(set(old_values) | set(new_values), key=str.lower):
+                add(source, key, old_values.get(key, "<missing>"), new_values.get(key, "<missing>"))
+        return rows
+
+    def _confirm_preset_preview(self, preset_name, rows):
+        if not rows:
+            messagebox.showinfo(APP_NAME, f'Preset "{preset_name}" would not change any current editor values.')
+            return False
+
+        win = tk.Toplevel(self)
+        win.title(f"{APP_NAME} - Preset Preview")
+        win.geometry("1050x620")
+        win.transient(self)
+        frame = ttk.Frame(win, padding=12)
+        frame.pack(fill="both", expand=True)
+        frame.rowconfigure(1, weight=1)
+        frame.columnconfigure(0, weight=1)
+
+        ttk.Label(
+            frame,
+            text=f'Preset "{preset_name}" will change {len(rows)} setting(s).',
+            style="HeroSub.TLabel",
+        ).grid(row=0, column=0, sticky="w", pady=(0, 8))
+
+        tree = ttk.Treeview(frame, columns=("source", "key", "old", "new"), show="headings")
+        for column, heading, width in [
+            ("source", "File", 150),
+            ("key", "Setting / key", 290),
+            ("old", "Current", 280),
+            ("new", "Preset", 280),
+        ]:
+            tree.heading(column, text=heading)
+            tree.column(column, width=width, anchor="w")
+        tree.grid(row=1, column=0, sticky="nsew")
+        scroll = ttk.Scrollbar(frame, orient="vertical", command=tree.yview)
+        scroll.grid(row=1, column=1, sticky="ns")
+        tree.configure(yscrollcommand=scroll.set)
+        for row in rows:
+            tree.insert("", "end", values=row)
+
+        result = {"apply": False}
+        buttons = ttk.Frame(frame)
+        buttons.grid(row=2, column=0, columnspan=2, sticky="e", pady=(10, 0))
+        ttk.Button(buttons, text="Cancel", command=win.destroy).pack(side="left")
+        def accept():
+            result["apply"] = True
+            win.destroy()
+        ttk.Button(buttons, text="Apply to editor", command=accept, style="Accent.TButton").pack(side="left", padx=(8, 0))
+        win.grab_set()
+        self.wait_window(win)
+        return bool(result["apply"])
+
+    def _apply_full_preset_payload(self, data, mark_dirty=True):
+        style = data.get("hud_style")
+        if style in HUD_STYLES:
+            self.hud_style.set(style)
+            self._update_hud_preview()
+        display_mode = data.get("display_mode")
+        if isinstance(display_mode, str) and display_mode:
+            self.display_mode.set(display_mode)
+        resolution_preset = data.get("resolution_preset")
+        if isinstance(resolution_preset, str) and resolution_preset:
+            self.resolution_preset.set(resolution_preset)
+        for key, value in data.get("game_vars", {}).items():
+            var = self.vars.get(key)
+            if var is not None:
+                self._set_tk_var_from_preset(var, value)
+        for key, value in data.get("game_user_settings_vars", {}).items():
+            var = self.gus_vars.get(key)
+            if var is not None:
+                self._set_tk_var_from_preset(var, value)
+        for key, value in data.get("volumes_percent", {}).items():
+            var = self.volume_vars.get(key)
+            if var is None:
+                continue
+            try:
+                pct = max(0.0, min(100.0, float(value)))
+                var.set(pct)
+                if key in self.volume_value_labels:
+                    shown = f"{int(round(pct))}%" if abs(pct - round(pct)) < 0.0001 else f"{pct:.1f}%"
+                    self.volume_value_labels[key].set(shown)
+            except Exception:
+                pass
+        for key, value in data.get("region_filters", {}).items():
+            var = self.region_vars.get(key)
+            if var is not None:
+                var.set(bool(value))
+        for key, value in data.get("colors", {}).items():
+            row = self.color_rows.get(key)
+            if row is None:
+                continue
+            if value is None:
+                row.load_as_game_default()
+            elif isinstance(value, str):
+                row.load(value)
+        try:
+            x = str(self.gus_vars["ResolutionSizeX"].get()).strip()
+            y = str(self.gus_vars["ResolutionSizeY"].get()).strip()
+            if x and y:
+                self.resolution_preset.set(f"{x} x {y}")
+        except Exception:
+            pass
+        if mark_dirty:
+            self._mark_dirty()
 
     # ------------------------------------------------------------------ UI --
     def _build_ui(self):
@@ -806,7 +2366,7 @@ class App(tk.Tk):
         ttk.Entry(filebar, textvariable=self.user_settings_path).grid(row=1, column=1, sticky="ew", pady=2)
         ttk.Button(filebar, text="Browse…", command=self.browse_user_settings).grid(row=1, column=2, padx=(8, 0), pady=2)
 
-        ttk.Button(filebar, text="Reload both", command=self.load_files).grid(
+        ttk.Button(filebar, text="Reload from disk", command=self.load_files).grid(
             row=0, column=3, rowspan=2, padx=(8, 0), sticky="ns"
         )
         ttk.Button(filebar, text="Open folder", command=self.open_folder).grid(
@@ -815,13 +2375,32 @@ class App(tk.Tk):
 
         self.theme_button = ttk.Button(
             filebar,
-            text="🎨 Default",
-            width=11,
-            command=self.toggle_ui_theme,
+            text="🎨 Theme",
+            width=14,
+            command=self.choose_ui_theme,
         )
         self.theme_button.grid(
             row=0, column=5, rowspan=2, padx=(8, 0), sticky="ns"
         )
+        self.add_tooltip(
+            self.theme_button,
+            "Choose AngelTune's interface theme. The selected theme is remembered "
+            "for future launches.",
+        )
+
+        ttk.Button(
+            filebar,
+            text="Detect configs",
+            command=self.auto_detect_configs,
+        ).grid(row=0, column=6, rowspan=2, padx=(8, 0), sticky="ns")
+
+        ttk.Label(
+            filebar,
+            textvariable=self.config_source_status,
+            foreground="#666",
+            wraplength=1000,
+            justify="left",
+        ).grid(row=2, column=0, columnspan=7, sticky="w", pady=(5, 0))
 
         note = ttk.Label(
             root,
@@ -849,6 +2428,11 @@ class App(tk.Tk):
         self.search_box.bind("<Escape>", self._hide_search_suggestions)
         self.search_box.bind("<Tab>", self._accept_first_suggestion)
         self.search_box.bind("<Right>", self._accept_first_suggestion)
+        self.add_tooltip(
+            self.search_box,
+            "Search by option name or config key. Press Enter or use Go to jump "
+            "to the first match; AngelTune scrolls to it and highlights it briefly.",
+        )
 
         self.search_filter_combo = ttk.Combobox(
             searchbar,
@@ -916,13 +2500,21 @@ class App(tk.Tk):
         ttk.Label(
             searchbar,
             text=(
-                "Search by option name, key, tab, or multiple words. Use the tab filter "
+                "Search by option name, key, tab, aliases, or multiple words. Use the tab filter "
                 "to narrow results. Tab/Right Arrow accepts the first suggestion."
             ),
             foreground="#666",
             wraplength=760,
             justify="left",
         ).grid(row=2, column=1, sticky="w", pady=(3, 0))
+
+        ttk.Label(
+            searchbar,
+            textvariable=self.config_value_source_var,
+            style="Muted.TLabel",
+            wraplength=950,
+            justify="left",
+        ).grid(row=3, column=1, columnspan=5, sticky="w", pady=(2, 0))
 
         presetbar = ttk.LabelFrame(root, text="Presets", padding=(8, 6))
         presetbar.grid(row=3, column=0, sticky="ew", pady=(0, 8))
@@ -981,13 +2573,16 @@ class App(tk.Tk):
         ttk.Label(
             presetbar,
             text=(
-                "Selecting a preset only loads its values into the editor. "
-                "Click Save changes when you want to write them to the INI files."
+                "Apply now opens a preview first. Nothing is written to the INI files until Save changes."
             ),
             foreground="#666",
             wraplength=900,
             justify="left",
         ).grid(row=1, column=1, columnspan=7, sticky="w", pady=(4, 0))
+        self.add_tooltip(
+            self.preset_combo,
+            "Choose a saved full preset. Applying it shows a change preview before modifying the editor.",
+        )
 
         self.tabs = ttk.Notebook(root)
         self.tabs.grid(row=4, column=0, sticky="nsew")
@@ -1004,9 +2599,11 @@ class App(tk.Tk):
         self._build_workshop_canvas_tab()
         self._build_condo_tab()
         self._build_privacy_content_tab()
+        self._build_events_tab()
         self._build_profile_tab()
         self._build_backup_tools_tab()
         self._build_advanced_tab()
+        self._build_discovery_tab()
 
         self._refresh_search_choices()
         self._refresh_search_filter_values()
@@ -1026,11 +2623,20 @@ class App(tk.Tk):
         ttk.Label(status_wrap, textvariable=self.status).grid(
             row=0, column=0, sticky="w"
         )
-        ttk.Label(
+        self.dirty_status_label = ttk.Label(
             status_wrap,
             textvariable=self.dirty_status,
             style="Muted.TLabel",
-        ).grid(row=1, column=0, sticky="w")
+            cursor="hand2",
+        )
+        self.dirty_status_label.grid(row=1, column=0, sticky="w")
+        self.dirty_status_label.bind(
+            "<Button-1>", lambda _e: self.show_config_diff_viewer()
+        )
+        self.add_tooltip(
+            self.dirty_status_label,
+            "Click to open the Unsaved Changes / Config Diff overview.",
+        )
 
         ttk.Button(
             bottom, text="Undo", command=self.undo_since_load
@@ -1112,15 +2718,28 @@ class App(tk.Tk):
         display = f"{label}  [{self._current_tab_name}]"
         if key:
             display = f"{label} - {key}  [{self._current_tab_name}]"
-        self.search_records.append(
-            {
-                "display": display,
-                "label": label,
-                "key": key,
-                "tab": self._current_tab_name,
-                "widget": widget,
-            }
-        )
+        rec = {
+            "display": display,
+            "label": label,
+            "key": key,
+            "tab": self._current_tab_name,
+            "widget": widget,
+        }
+        self.search_records.append(rec)
+
+        if key:
+            try:
+                wid = str(widget)
+                if wid not in self._auto_tooltip_widget_ids:
+                    shown_key = key.split(":", 1)[-1] if key.startswith("GameUserSettings:") else key
+                    self.add_tooltip(
+                        widget,
+                        f"{label}\nConfig key: {shown_key}\nRight-click for Copy config key and source info.",
+                    )
+                    self._auto_tooltip_widget_ids.add(wid)
+                self._bind_setting_context(widget, rec)
+            except Exception:
+                pass
 
     def _refresh_search_choices(self, records=None):
         records = self.search_records if records is None else records
@@ -1151,7 +2770,7 @@ class App(tk.Tk):
             self.search_suggestion_frame.grid_remove()
 
     def _search_prefix_match(self, rec, query):
-        """Flexible search: every typed word must occur somewhere in label/key/tab."""
+        """Flexible search with common human-friendly aliases."""
         q = query.strip().lower()
         if not q:
             return True
@@ -1161,8 +2780,16 @@ class App(tk.Tk):
             rec.get("tab", ""),
             rec.get("display", ""),
         ]).lower()
+
+        alias_tokens = []
+        for canonical, aliases in SEARCH_ALIAS_GROUPS.items():
+            group = [canonical] + list(aliases)
+            if any(term in haystack for term in group):
+                alias_tokens.extend(group)
+        expanded = haystack + " " + " ".join(alias_tokens)
+
         terms = [t for t in re.split(r"\s+", q) if t]
-        return all(term in haystack for term in terms)
+        return all(term in expanded for term in terms)
 
     def _on_search_keyrelease(self, event):
         # Navigation/accept keys are handled by their own bindings.
@@ -1225,6 +2852,7 @@ class App(tk.Tk):
         if index >= len(records):
             return
         self.search_var.set(records[index]["display"])
+        self.config_value_source_var.set(self._value_source_for_record(records[index]))
         self.search_box.focus_set()
         self.search_box.icursor(tk.END)
 
@@ -1255,9 +2883,12 @@ class App(tk.Tk):
             return
 
         rec = candidates[0]
+        self.config_value_source_var.set(self._value_source_for_record(rec))
         self.search_suggestion_frame.grid_remove()
         info = self.tab_infos[rec["tab"]]
         self.tabs.select(info["outer"])
+        if rec["tab"] == "Events":
+            self._reveal_event_target(rec["widget"])
         self.update_idletasks()
 
         body = info["body"]
@@ -1265,25 +2896,193 @@ class App(tk.Tk):
         widget = rec["widget"]
 
         try:
-            y = widget.winfo_rooty() - body.winfo_rooty()
-            content_h = max(body.winfo_reqheight(), 1)
-            viewport_h = max(canvas.winfo_height(), 1)
-            scrollable_h = max(content_h - viewport_h, 1)
-            target_y = max(0, min(y - 35, scrollable_h))
-            canvas.yview_moveto(target_y / scrollable_h)
-            self.after(80, lambda: self._focus_search_target(widget))
+            # Position once immediately and once again after the newly selected
+            # tab has fully settled. Canvas.yview_moveto() expects a fraction
+            # of the TOTAL scroll region, not a fraction of only the scrollable
+            # remainder. The older calculation used (content - viewport) as the
+            # denominator, which could scroll too far down and leave the found
+            # option just above the visible area.
+            self._scroll_search_target_into_view(body, canvas, widget)
+            self.after(
+                90,
+                lambda b=body, c=canvas, w=widget:
+                    self._scroll_search_target_into_view(b, c, w),
+            )
+            self.after(120, lambda: self._focus_search_target(widget))
+            self.after(150, lambda: self._highlight_search_target(widget))
         except Exception:
             pass
 
         self.status.set(
-            f'Jumped to "{rec["label"]}" in {rec["tab"]}.'
+            f'Jumped to "{rec["label"]}" in {rec["tab"]} - highlighted.'
         )
+
+    def _scroll_search_target_into_view(self, body, canvas, widget):
+        """Scroll the selected tab so a Find-option result is clearly visible."""
+        try:
+            self.update_idletasks()
+
+            # Coordinates relative to the scrollable body stay valid even when
+            # the canvas was already scrolled before the search.
+            target_y = widget.winfo_rooty() - body.winfo_rooty()
+            target_h = max(widget.winfo_height(), widget.winfo_reqheight(), 1)
+            viewport_h = max(canvas.winfo_height(), 1)
+
+            bbox = canvas.bbox("all")
+            if bbox:
+                region_top = float(bbox[1])
+                region_bottom = float(bbox[3])
+                content_h = max(region_bottom - region_top, 1.0)
+            else:
+                region_top = 0.0
+                content_h = float(max(body.winfo_reqheight(), 1))
+
+            # Aim around 38% down from the top. This leaves useful context above
+            # the result while making sure the control itself is fully visible.
+            desired_screen_y = min(
+                max(70.0, viewport_h * 0.38),
+                max(70.0, viewport_h - target_h - 45.0),
+            )
+            desired_top = float(target_y) - desired_screen_y
+            max_top = max(content_h - viewport_h, 0.0)
+            desired_top = max(0.0, min(desired_top, max_top))
+
+            # yview_moveto uses a fraction of the full scroll region.
+            fraction = desired_top / content_h if content_h > 0 else 0.0
+            canvas.yview_moveto(max(0.0, min(fraction, 1.0)))
+            self.update_idletasks()
+
+            # Small correction based on the actual on-screen result. This also
+            # handles widgets nested inside frames with their own padding.
+            canvas_top = canvas.winfo_rooty()
+            actual_y = widget.winfo_rooty() - canvas_top
+            if actual_y < 45:
+                correction = actual_y - 75
+            elif actual_y + target_h > viewport_h - 35:
+                correction = (actual_y + target_h) - (viewport_h - 70)
+            else:
+                correction = 0
+
+            if correction:
+                current = canvas.yview()
+                current_top = current[0] * content_h
+                corrected_top = max(
+                    0.0,
+                    min(current_top + correction, max_top),
+                )
+                corrected_fraction = (
+                    corrected_top / content_h if content_h > 0 else 0.0
+                )
+                canvas.yview_moveto(
+                    max(0.0, min(corrected_fraction, 1.0))
+                )
+        except Exception:
+            pass
 
     def _focus_search_target(self, widget):
         try:
             widget.focus_set()
         except Exception:
             pass
+
+    def _clear_search_highlight(self):
+        job = getattr(self, "_search_highlight_job", None)
+        if job:
+            try:
+                self.after_cancel(job)
+            except Exception:
+                pass
+            self._search_highlight_job = None
+
+        state = getattr(self, "_search_highlight_state", None)
+        if not state:
+            return
+
+        widget, kind, old = state
+        try:
+            if kind == "ttk":
+                widget.configure(style=old)
+            elif kind == "tk":
+                widget.configure(**old)
+        except Exception:
+            pass
+        self._search_highlight_state = None
+
+    def _highlight_search_target(self, widget):
+        """Temporarily highlight the option reached through Find option."""
+        self._clear_search_highlight()
+
+        try:
+            if not widget.winfo_exists():
+                return
+        except Exception:
+            return
+
+        style_map = {
+            "TFrame": "SearchHighlight.TFrame",
+            "TLabelframe": "SearchHighlight.TLabelframe",
+            "TCheckbutton": "SearchHighlight.TCheckbutton",
+            "TEntry": "SearchHighlight.TEntry",
+            "TCombobox": "SearchHighlight.TCombobox",
+            "TButton": "SearchHighlight.TButton",
+            "TSpinbox": "SearchHighlight.TSpinbox",
+            "TScale": "SearchHighlight.Horizontal.TScale",
+            "TLabel": "SearchHighlight.TLabel",
+            "Treeview": "SearchHighlight.Treeview",
+        }
+
+        target = widget
+        while target is not None:
+            try:
+                cls = target.winfo_class()
+            except Exception:
+                break
+
+            if cls in style_map:
+                try:
+                    old_style = target.cget("style")
+                except Exception:
+                    old_style = ""
+                try:
+                    target.configure(style=style_map[cls])
+                    self._search_highlight_state = (
+                        target,
+                        "ttk",
+                        old_style,
+                    )
+                    break
+                except Exception:
+                    pass
+
+            if isinstance(target, (tk.Text, tk.Listbox)):
+                try:
+                    old = {
+                        "highlightthickness": target.cget("highlightthickness"),
+                        "highlightbackground": target.cget("highlightbackground"),
+                        "highlightcolor": target.cget("highlightcolor"),
+                    }
+                    palette = self._current_theme_palette()
+                    target.configure(
+                        highlightthickness=3,
+                        highlightbackground=palette["accent_hover"],
+                        highlightcolor=palette["accent_hover"],
+                    )
+                    self._search_highlight_state = (
+                        target,
+                        "tk",
+                        old,
+                    )
+                    break
+                except Exception:
+                    pass
+
+            target = getattr(target, "master", None)
+
+        if self._search_highlight_state:
+            self._search_highlight_job = self.after(
+                2200,
+                self._clear_search_highlight,
+            )
 
     def _selected_scroll_canvas(self):
         selected = self.tabs.select()
@@ -1292,17 +3091,88 @@ class App(tk.Tk):
                 return info["canvas"]
         return None
 
-    def _on_mousewheel(self, event):
-        cls = ""
+    def _wheel_target_is_local_control(self, event):
+        """
+        Return True when the wheel is over a control that should handle its
+        own scrolling instead of moving the surrounding AngelTune page.
+
+        ttk Combobox popdowns can report a different event widget on Windows,
+        so we also inspect the widget physically under the mouse pointer.
+        """
+        candidates = []
+
+        event_widget = getattr(event, "widget", None)
+        if event_widget is not None:
+            candidates.append(event_widget)
+
         try:
-            cls = event.widget.winfo_class()
+            pointer_widget = self.winfo_containing(
+                self.winfo_pointerx(),
+                self.winfo_pointery(),
+            )
+            if pointer_widget is not None and pointer_widget not in candidates:
+                candidates.append(pointer_widget)
         except Exception:
             pass
-        if cls in {"Text", "Listbox", "Spinbox", "TSpinbox"}:
-            return
+
+        own_scroll_classes = {
+            "text",
+            "listbox",
+            "spinbox",
+            "tspinbox",
+            "combobox",
+            "tcombobox",
+            "treeview",
+        }
+
+        for widget in candidates:
+            current = widget
+            for _depth in range(8):
+                if current is None:
+                    break
+
+                try:
+                    cls = str(current.winfo_class()).lower()
+                except Exception:
+                    cls = ""
+
+                try:
+                    path = str(current).lower()
+                except Exception:
+                    path = ""
+
+                if cls in own_scroll_classes:
+                    return True
+
+                # ttk::combobox::PopdownWindow creates a separate popdown
+                # hierarchy. Depending on Tk/Windows version the list may not
+                # arrive here with TCombobox as event.widget, but its widget
+                # path still contains "popdown".
+                if "popdown" in path or "combobox" in path:
+                    return True
+
+                try:
+                    parent = current.master
+                except Exception:
+                    parent = None
+
+                if parent is current:
+                    break
+                current = parent
+
+        return False
+
+    def _on_mousewheel(self, event):
+        # bind_all runs after normal widget/class bindings. Returning "break"
+        # here keeps the wheel event from falling through to AngelTune's page
+        # scroller while still allowing the dropdown/list control to handle it.
+        if self._wheel_target_is_local_control(event):
+            return "break"
+
         canvas = self._selected_scroll_canvas()
         if canvas is None:
             return
+
         delta = getattr(event, "delta", 0)
         if delta:
             steps = -1 if delta > 0 else 1
@@ -1310,16 +3180,13 @@ class App(tk.Tk):
             return "break"
 
     def _on_linux_wheel(self, event):
-        cls = ""
-        try:
-            cls = event.widget.winfo_class()
-        except Exception:
-            pass
-        if cls in {"Text", "Listbox", "Spinbox", "TSpinbox"}:
-            return
+        if self._wheel_target_is_local_control(event):
+            return "break"
+
         canvas = self._selected_scroll_canvas()
         if canvas is None:
             return
+
         canvas.yview_scroll(-3 if event.num == 4 else 3, "units")
         return "break"
 
@@ -1620,9 +3487,22 @@ class App(tk.Tk):
     def _update_window_title(self):
         star = " *" if self.is_dirty else ""
         self.title(f"{APP_NAME} v{APP_VERSION}{star} - Tower Unite Config Editor")
-        self.dirty_status.set(
-            "Unsaved changes" if self.is_dirty else "Saved / loaded state"
-        )
+
+        if self.is_dirty:
+            try:
+                game_keys, gus_keys = self._changed_editor_keys()
+                count = len(game_keys) + len(gus_keys)
+            except Exception:
+                count = 0
+
+            if count == 1:
+                self.dirty_status.set("1 unsaved config change")
+            elif count > 1:
+                self.dirty_status.set(f"{count} unsaved config changes")
+            else:
+                self.dirty_status.set("Unsaved changes")
+        else:
+            self.dirty_status.set("Saved / loaded state")
 
     def _mark_dirty(self):
         if self._suppress_dirty:
@@ -1630,6 +3510,13 @@ class App(tk.Tk):
         self.is_dirty = True
         self._update_window_title()
         self.update_dashboard()
+        self._schedule_recovery_write()
+        query = self.search_var.get().strip().lower() if hasattr(self, "search_var") else ""
+        if query:
+            for rec in self.search_records:
+                if query in {rec["display"].lower(), rec["label"].lower(), rec["key"].lower()}:
+                    self.config_value_source_var.set(self._value_source_for_record(rec))
+                    break
 
     def _refresh_dirty_from_snapshot(self):
         if self._loaded_snapshot is None:
@@ -1699,10 +3586,26 @@ class App(tk.Tk):
         if not self._loaded_snapshot:
             self.status.set("Nothing has been loaded yet.")
             return
+
+        pending_rows, _error = self._collect_change_rows()
+        count = len(pending_rows)
+
         self._restore_editor_snapshot(self._loaded_snapshot)
         self.is_dirty = False
         self._update_window_title()
         self.status.set("Unsaved editor changes were reverted to the last loaded/saved state.")
+
+        if count:
+            details = self._format_change_details(
+                pending_rows,
+                f"Reverted {count} unsaved config change(s)",
+                reverse=True,
+            )
+            self._log_activity(
+                f"Reverted {count} unsaved config change(s).",
+                details=details,
+            )
+        self._clear_recovery_state()
 
     def _selected_tab_name(self):
         selected = self.tabs.select()
@@ -1716,9 +3619,11 @@ class App(tk.Tk):
         if not self._loaded_snapshot:
             self.status.set("Load the config files first.")
             return
-        if tab_name in {"Home", "Favorites", "Backups & Health", "Info & Profile"}:
+        if tab_name in {"Home", "Favorites", "Backups & Health", "Info & Profile", "Events"}:
             self.status.set(f"{tab_name} has no editable config section to reset.")
             return
+
+        before_rows, _before_error = self._collect_change_rows()
 
         snapshot = self._loaded_snapshot
         records = [r for r in self.search_records if r.get("tab") == tab_name and r.get("key")]
@@ -1778,6 +3683,28 @@ class App(tk.Tk):
         self._update_hud_preview()
         self.update_dashboard()
         self.status.set(f'Reset "{tab_name}" to the last loaded/saved values.')
+
+        after_rows, _after_error = self._collect_change_rows()
+        after_ids = {(row[0], row[1]) for row in after_rows}
+        reverted_rows = [
+            row for row in before_rows
+            if (row[0], row[1]) not in after_ids
+        ]
+        if reverted_rows:
+            count = len(reverted_rows)
+            details = self._format_change_details(
+                reverted_rows,
+                f'Reset "{tab_name}" - reverted {count} unsaved config change(s)',
+                reverse=True,
+            )
+            self._log_activity(
+                f'Reset "{tab_name}" - reverted {count} unsaved config change(s).',
+                details=details,
+            )
+        if self.is_dirty:
+            self._schedule_recovery_write()
+        else:
+            self._clear_recovery_state()
 
     def _changed_editor_keys(self):
         """Return only config keys that differ from the last loaded/saved editor state."""
@@ -1856,6 +3783,9 @@ class App(tk.Tk):
         return rows, None
 
     def show_changes_preview(self):
+        self.show_config_diff_viewer()
+
+    def show_config_diff_viewer(self):
         rows, error = self._collect_change_rows()
         if error:
             messagebox.showerror(APP_NAME, error)
@@ -1866,12 +3796,99 @@ class App(tk.Tk):
             messagebox.showinfo(APP_NAME, "No config changes are currently pending.")
             return
 
-        lines = [f"Pending changes: {len(rows)}", ""]
-        for source, key, old, new in rows:
-            lines.append(f"[{source}] {key}")
-            lines.append(f"  {old}  ->  {new}")
-            lines.append("")
-        self._show_text_window("Changes Preview", "\n".join(lines), width=100, height=28)
+        win = tk.Toplevel(self)
+        win.title(f"{APP_NAME} - Config Diff Viewer")
+        win.geometry("1150x670")
+        frame = ttk.Frame(win, padding=12)
+        frame.pack(fill="both", expand=True)
+        frame.rowconfigure(2, weight=1)
+        frame.columnconfigure(0, weight=1)
+
+        ttk.Label(
+            frame,
+            text=f"Pending config changes: {len(rows)}",
+            style="HeroSub.TLabel",
+        ).grid(row=0, column=0, sticky="w")
+
+        source_filter = tk.StringVar(value="All files")
+        filter_bar = ttk.Frame(frame)
+        filter_bar.grid(row=1, column=0, sticky="ew", pady=(6, 8))
+        ttk.Label(filter_bar, text="Show").pack(side="left")
+        filter_combo = ttk.Combobox(
+            filter_bar,
+            textvariable=source_filter,
+            state="readonly",
+            width=26,
+            values=["All files", "Game.ini", "GameUserSettings.ini"],
+        )
+        filter_combo.pack(side="left", padx=(8, 0))
+
+        tree = ttk.Treeview(
+            frame,
+            columns=("source", "key", "old", "new"),
+            show="headings",
+        )
+        tree.heading("source", text="File")
+        tree.heading("key", text="Key")
+        tree.heading("old", text="Current value")
+        tree.heading("new", text="New value")
+        tree.column("source", width=150, anchor="w")
+        tree.column("key", width=300, anchor="w")
+        tree.column("old", width=310, anchor="w")
+        tree.column("new", width=310, anchor="w")
+        tree.grid(row=2, column=0, sticky="nsew")
+
+        scroll = ttk.Scrollbar(frame, orient="vertical", command=tree.yview)
+        scroll.grid(row=2, column=1, sticky="ns")
+        tree.configure(yscrollcommand=scroll.set)
+
+        def refill(*_args):
+            for item in tree.get_children():
+                tree.delete(item)
+            wanted = source_filter.get()
+            for source, key, old, new_value in rows:
+                if wanted != "All files" and source != wanted:
+                    continue
+                tree.insert("", "end", values=(source, key, old, new_value))
+
+        filter_combo.bind("<<ComboboxSelected>>", refill)
+        refill()
+
+        buttons = ttk.Frame(frame)
+        buttons.grid(row=3, column=0, columnspan=2, sticky="e", pady=(10, 0))
+
+        def export_diff():
+            filename = filedialog.asksaveasfilename(
+                parent=win,
+                title="Export config diff",
+                defaultextension=".txt",
+                initialfile=f"AngelTune_v{APP_VERSION}_pending_diff.txt",
+                filetypes=[("Text files", "*.txt"), ("All files", "*.*")],
+            )
+            if not filename:
+                return
+            lines = [
+                f"AngelTune v{APP_VERSION} - Pending Config Diff",
+                f"Changes: {len(rows)}",
+                "",
+            ]
+            for source, key, old, new_value in rows:
+                lines.extend(
+                    [
+                        f"[{source}] {key}",
+                        f"  {old} -> {new_value}",
+                        "",
+                    ]
+                )
+            Path(filename).write_text("\n".join(lines), encoding="utf-8")
+            self._log_activity("Pending config diff exported.")
+
+        ttk.Button(buttons, text="Export diff...", command=export_diff).pack(side="left")
+        ttk.Button(buttons, text="Close", command=win.destroy).pack(
+            side="left", padx=(8, 0)
+        )
+
+        self._log_activity(f"Config Diff Viewer opened ({len(rows)} pending changes).")
 
     def _show_text_window(self, title, text, width=90, height=26):
         win = tk.Toplevel(self)
@@ -1892,13 +3909,11 @@ class App(tk.Tk):
         ttk.Button(frame, text="Close", command=win.destroy).grid(
             row=1, column=0, columnspan=2, pady=(10, 0)
         )
-        self._apply_tk_widget_theme(win, {
-            "bg": "#21151D" if self.ui_theme == "angel" else "#F0F0F0",
-            "field": "#FFF1F5" if self.ui_theme == "angel" else "#FFFFFF",
-            "field_fg": "#3B1E2A" if self.ui_theme == "angel" else "#202020",
-            "selection": "#F2A1BE" if self.ui_theme == "angel" else "#0078D7",
-            "selection_fg": "#2D1720" if self.ui_theme == "angel" else "#FFFFFF",
-        }, self.ui_theme == "angel")
+        self._apply_tk_widget_theme(
+            win,
+            self._current_theme_palette(),
+            self.ui_theme != "default",
+        )
 
     # ------------------------------------------------------ health / about --
     def run_config_health_check(self):
@@ -1986,38 +4001,82 @@ class App(tk.Tk):
             )
         self.health_summary_var.set(summary)
         self.dashboard_health.set("Health: " + summary)
+        short_health = summary
+        if len(short_health) > 42:
+            short_health = short_health[:39] + "..."
+        self.home_health_value.set(short_health)
+        self._log_activity("Config Health Check: " + summary)
+        self._gremlin_say(
+            "No obvious issues found. Suspiciously healthy. :3"
+            if not issues
+            else f"Health Check found {len(issues)} thing(s) to inspect."
+        )
         self._show_text_window("Config Health Check", body)
 
     def show_about(self):
-        text = (
-            f"AngelTune v{APP_VERSION} ♡\n\n"
-            "The original AngelTune - made by Angel.\n"
-            "Cute on the outside, suspiciously organized on the inside. :3\n\n"
-            "AngelTune is my unofficial little Tower Unite config gremlin - built "
-            "to make tweaking Game.ini and GameUserSettings.ini easier, prettier, "
-            "and a lot less annoying.\n\n"
-            "It focuses on readable, reversible changes to known config values. "
-            "No injection, no executable patching, no game-package modifications - "
-            "just configs, backups, and a tiny bit of pink chaos. ♡\n\n"
-            "Stuff packed inside:\n"
-            "- presets and Share Packs\n"
-            "- automatic + manual backups\n"
-            "- Text Hat tools and randomizer\n"
-            "- colors, sound helpers, and quick actions\n"
-            "- favorites and improved search\n"
-            "- quest progress tracking\n"
-            "- change previews, undo, and config health checks\n\n"
-            "Made with love, pink pixels, and probably too many little buttons.\n"
-            "If something looks extra cute, that was absolutely intentional. ♡\n\n"
-            "Want to say hi or stalk the original little menace behind this thing?\n"
-            "Steam custom URL: AngelNeedsSupervision\n"
-            "Come say hi if you want - I do not bite... probably. ♡\n\n"
-            "Theme: Angel\n"
-            "Creator: Angel\n"
-            "Status: officially unofficial\n"
-            "Original: yep, this is the one ♡\n\n"
-            "AngelTune is not affiliated with PixelTail Games, Valve, or Steam."
-        )
+        if self.personality_enabled.get():
+            text = (
+                f"AngelTune v{APP_VERSION} ♡\n\n"
+                "The original AngelTune - made by Angel.\n"
+                "Cute on the outside, suspiciously organized on the inside. :3\n\n"
+                "AngelTune is my unofficial little Tower Unite config gremlin - built "
+                "to make tweaking Game.ini and GameUserSettings.ini easier, prettier, "
+                "and a lot less annoying.\n\n"
+                "It focuses on readable, reversible changes to known config values. "
+                "No injection, no executable patching, no game-package modifications - "
+                "just configs, backups, and a tiny bit of pink chaos. ♡\n\n"
+                "Stuff packed inside:\n"
+                "- presets and Share Packs\n"
+                "- automatic + manual backups\n"
+                "- Text Hat tools and randomizer\n"
+                "- colors, sound helpers, and quick actions\n"
+                "- favorites and improved search\n"
+                "- seasonal event browser + quest completion tracking\n"
+                "- config diff viewer + backup compare\n"
+                "- pinned quick actions + profile presets\n"
+                "- diagnostics + GitHub issue helper\n"
+                "- version history + recent activity\n"
+                "- undo and config health checks\n\n"
+                "Made with love, pink pixels, and probably too many little buttons.\n"
+                "If something looks extra cute, that was absolutely intentional. ♡\n\n"
+                "Want to say hi or stalk the original little menace behind this thing?\n"
+                "Steam custom URL: AngelNeedsSupervision\n"
+                "Come say hi if you want - I do not bite... probably. ♡\n\n"
+                f"Theme: {THEME_LABELS.get(self.ui_theme, 'Angel')}\n"
+                "Creator: Angel\n"
+                "Status: officially unofficial\n"
+                "Original: yep, this is the one ♡\n\n"
+                "AngelTune is not affiliated with PixelTail Games, Valve, or Steam."
+            )
+        else:
+            text = (
+                f"AngelTune v{APP_VERSION}\n\n"
+                "The original AngelTune - made by Angel.\n\n"
+                "AngelTune is an unofficial Tower Unite configuration editor designed "
+                "to make supported Game.ini and GameUserSettings.ini settings easier "
+                "to view, change, back up, and restore.\n\n"
+                "It focuses on readable, reversible changes to known config values. "
+                "It does not inject code, patch executables, modify game packages, or "
+                "edit game memory.\n\n"
+                "Included tools:\n"
+                "- presets and Share Packs\n"
+                "- automatic and manual backups\n"
+                "- Text Hat tools and randomizer\n"
+                "- colors, sound helpers, and quick actions\n"
+                "- favorites and improved search\n"
+                "- seasonal event browser and quest completion tracking\n"
+                "- config diff viewer and backup compare\n"
+                "- pinned quick actions and profile presets\n"
+                "- diagnostics and GitHub issue helper\n"
+                "- version history and recent activity\n"
+                "- undo and config health checks\n\n"
+                "Steam custom URL: AngelNeedsSupervision\n\n"
+                f"Theme: {THEME_LABELS.get(self.ui_theme, 'Angel')}\n"
+                "Creator: Angel\n"
+                "Status: unofficial community tool\n\n"
+                "AngelTune is not affiliated with PixelTail Games, Valve, or Steam."
+            )
+
         self._show_text_window("About AngelTune ♡", text, width=82, height=27)
 
     def _build_display_tab(self):
@@ -2082,7 +4141,7 @@ class App(tk.Tk):
             "DesiredScreenHeight",
         ]):
             ttk.Label(info, text=key).grid(row=i, column=0, sticky="w", padx=(0, 10), pady=3)
-            var = tk.StringVar(value="—")
+            var = tk.StringVar(value="-")
             self.gus_info_labels[key] = var
             ent = ttk.Entry(info, textvariable=var, state="readonly")
             ent.grid(row=i, column=1, sticky="ew", pady=3)
@@ -2090,88 +4149,1164 @@ class App(tk.Tk):
         info.columnconfigure(1, weight=1)
 
     # --------------------------------------------------------------- tabs --
+    def _select_tab_by_name(self, name):
+        info = self.tab_infos.get(name)
+        if not info:
+            return
+        try:
+            self.tabs.select(info["outer"])
+            info["canvas"].yview_moveto(0)
+        except Exception:
+            pass
+
     def _build_home_tab(self):
         tab = self.create_scrollable_tab("Home")
 
-        hero = ttk.Frame(tab, padding=(18, 16))
+        hero = ttk.Frame(tab, padding=(20, 18), style="HomeHero.TFrame")
         hero.grid(row=0, column=0, sticky="ew", padx=10, pady=(10, 0))
         hero.columnconfigure(1, weight=1)
 
         try:
             icon_path = resource_path("assets", "angeltune_icon.png")
             if icon_path.exists():
-                self.home_logo_image = tk.PhotoImage(file=str(icon_path)).subsample(4, 4)
-                ttk.Label(hero, image=self.home_logo_image).grid(
-                    row=0, column=0, rowspan=2, padx=(0, 14), sticky="w"
-                )
+                self.home_logo_image = tk.PhotoImage(file=str(icon_path)).subsample(3, 3)
+                ttk.Label(
+                    hero,
+                    image=self.home_logo_image,
+                    style="HomeHero.TLabel",
+                ).grid(row=0, column=0, rowspan=4, padx=(0, 16), sticky="w")
         except Exception:
             pass
 
         ttk.Label(
             hero,
-            text="AngelTune",
-            style="Hero.TLabel",
+            text=f"AngelTune v{APP_VERSION} ♡",
+            style="HomeHeroTitle.TLabel",
         ).grid(row=0, column=1, sticky="sw")
+
         ttk.Label(
             hero,
-            text="Cute little control panel for your Tower Unite configs ♡",
-            style="HeroSub.TLabel",
-        ).grid(row=1, column=1, sticky="nw")
+            textvariable=self.home_personality_tagline,
+            style="HomeHeroSub.TLabel",
+        ).grid(row=1, column=1, sticky="nw", pady=(2, 0))
 
-        dash = self.section(tab, "Dashboard", 1)
-        dash.columnconfigure(0, weight=1)
-        dash.columnconfigure(1, weight=1)
-        for i, var in enumerate([
-            self.dashboard_config,
-            self.dashboard_hud,
-            self.dashboard_resolution,
-            self.dashboard_text_hat,
-            self.dashboard_backup,
-            self.dashboard_health,
-        ]):
-            ttk.Label(dash, textvariable=var).grid(
-                row=i // 2, column=i % 2, sticky="w", padx=(0, 18), pady=4
-            )
-
-        quick = self.section(tab, "Quick actions", 2)
-        actions = [
-            ("Reload configs", self.load_files),
-            ("Preview changes", self.show_changes_preview),
-            ("Save changes", self.save_changes),
-            ("Undo since load", self.undo_since_load),
-            ("Reset current tab", self.reset_current_tab),
-            ("Create backup", self.create_manual_backup),
-            ("Config health check", self.run_config_health_check),
-            ("Randomize Text Hat", self.randomize_text_hat_now),
-            ("Open config folder", self.open_folder),
-            ("About AngelTune", self.show_about),
-        ]
-        for i, (label, command) in enumerate(actions):
-            ttk.Button(
-                quick,
-                text=label,
-                command=command,
-                style="Accent.TButton" if label == "Save changes" else "TButton",
-            ).grid(
-                row=i // 5,
-                column=i % 5,
-                padx=(0 if i % 5 == 0 else 8, 0),
-                pady=(0 if i < 5 else 8, 0),
-                sticky="ew",
-            )
-            quick.columnconfigure(i % 5, weight=1)
-
-        safety = self.section(tab, "Safe scope", 3)
         ttk.Label(
-            safety,
-            text=(
-                "AngelTune edits known values in Game.ini and GameUserSettings.ini only. "
-                "It does not inject into Tower Unite or modify game executables. "
-                "Automatic backups are created before writes."
+            hero,
+            textvariable=self.home_personality_subtagline,
+            style="HomeTiny.TLabel",
+        ).grid(row=2, column=1, sticky="nw", pady=(6, 0))
+
+        ttk.Label(
+            hero,
+            textvariable=self.gremlin_status,
+            style="HomeTiny.TLabel",
+            wraplength=650,
+            justify="left",
+        ).grid(row=3, column=1, sticky="nw", pady=(7, 0))
+
+        hero_status = ttk.Frame(hero, style="HomeHero.TFrame")
+        hero_status.grid(row=0, column=2, rowspan=4, sticky="e", padx=(18, 0))
+        ttk.Label(
+            hero_status,
+            text="EDITOR STATUS",
+            style="HomeHeroMeta.TLabel",
+        ).pack(anchor="e")
+        self.home_dirty_status_label = ttk.Label(
+            hero_status,
+            textvariable=self.dirty_status,
+            style="HomeStatus.TLabel",
+            cursor="hand2",
+        )
+        self.home_dirty_status_label.pack(anchor="e", pady=(4, 0))
+        self.home_dirty_status_label.bind(
+            "<Button-1>", lambda _e: self.show_config_diff_viewer()
+        )
+        self.add_tooltip(
+            self.home_dirty_status_label,
+            "Click to open the Unsaved Changes overview.",
+        )
+
+        overview = self.section(tab, "At a glance", 1)
+        for col in range(3):
+            overview.columnconfigure(col, weight=1)
+
+        cards = [
+            ("CONFIGS", self.home_configs_value, "Current Tower Unite files"),
+            ("HUD", self.home_hud_value, "Selected HUD style"),
+            ("DISPLAY", self.home_resolution_value, "Saved resolution"),
+            ("TEXT HAT", self.home_text_hat_value, "Current saved text"),
+            ("BACKUPS", self.home_backup_value, "Latest safety copy"),
+            ("HEALTH", self.home_health_value, "Last config check"),
+        ]
+
+        for i, (title, value_var, hint) in enumerate(cards):
+            card = ttk.Frame(overview, padding=(12, 11), style="HomeCard.TFrame")
+            card.grid(
+                row=i // 3,
+                column=i % 3,
+                sticky="nsew",
+                padx=(0 if i % 3 == 0 else 7, 0),
+                pady=(0 if i < 3 else 7, 0),
+            )
+            card.columnconfigure(0, weight=1)
+            ttk.Label(card, text=title, style="HomeCardTitle.TLabel").grid(
+                row=0, column=0, sticky="w"
+            )
+            ttk.Label(
+                card,
+                textvariable=value_var,
+                style="HomeCardValue.TLabel",
+                wraplength=270,
+                justify="left",
+            ).grid(row=1, column=0, sticky="w", pady=(5, 2))
+            ttk.Label(card, text=hint, style="HomeCardHint.TLabel").grid(
+                row=2, column=0, sticky="w"
+            )
+
+        pinned = self.section(tab, "Pinned quick actions", 2)
+        pinned.columnconfigure(0, weight=1)
+        self.pinned_actions_frame = ttk.Frame(pinned)
+        self.pinned_actions_frame.grid(row=0, column=0, sticky="ew")
+        customize_pins_button = ttk.Button(
+            pinned,
+            text="Customize pins...",
+            command=self.customize_pinned_actions,
+        )
+        customize_pins_button.grid(row=0, column=1, sticky="e", padx=(10, 0))
+        self.add_tooltip(
+            customize_pins_button,
+            "Choose up to six actions to keep in the Pinned quick actions row.",
+        )
+
+        quick = self.section(tab, "Quick actions", 3)
+        for col in range(3):
+            quick.columnconfigure(col, weight=1)
+
+        groups = [
+            (
+                "CONFIG",
+                [
+                    ("Save changes", self.save_changes, "Accent.TButton"),
+                    ("Reload from disk", self.load_files, "TButton"),
+                    ("Config diff viewer", self.show_config_diff_viewer, "TButton"),
+                ],
             ),
+            (
+                "SAFETY & RECOVERY",
+                [
+                    ("Create backup", self.create_manual_backup, "TButton"),
+                    ("Undo since load", self.undo_since_load, "TButton"),
+                    ("Reset current tab", self.reset_current_tab, "TButton"),
+                    ("Config health check", self.run_config_health_check, "TButton"),
+                ],
+            ),
+            (
+                "TOOLS",
+                [
+                    ("Export diagnostics", self.export_diagnostics, "TButton"),
+                    ("Report a bug", self.report_bug, "TButton"),
+                    ("About AngelTune", self.show_about, "TButton"),
+                ],
+            ),
+        ]
+
+        for col, (heading, actions) in enumerate(groups):
+            group = ttk.Frame(quick, padding=(10, 8), style="HomeAction.TFrame")
+            group.grid(
+                row=0,
+                column=col,
+                sticky="nsew",
+                padx=(0 if col == 0 else 7, 0),
+            )
+            group.columnconfigure(0, weight=1)
+            ttk.Label(
+                group,
+                text=heading,
+                style="HomeCardTitle.TLabel",
+            ).grid(row=0, column=0, sticky="w", pady=(0, 7))
+
+            for row, (label, command, style_name) in enumerate(actions, start=1):
+                action_button = ttk.Button(
+                    group,
+                    text=label,
+                    command=command,
+                    style=style_name,
+                )
+                action_button.grid(row=row, column=0, sticky="ew", pady=(0, 6))
+                self.add_tooltip(
+                    action_button,
+                    HOME_ACTION_TOOLTIPS.get(label, ""),
+                )
+
+        shortcuts = self.section(tab, "Jump to", 4)
+        for col in range(4):
+            shortcuts.columnconfigure(col, weight=1)
+
+        jump_actions = [
+            ("HUD & colors", lambda: self._select_tab_by_name("HUD")),
+            ("Text Hats & items", lambda: self._select_tab_by_name("Items")),
+            ("Events", lambda: self._select_tab_by_name("Events")),
+            ("Backups", lambda: self._select_tab_by_name("Backups")),
+        ]
+        for col, (label, command) in enumerate(jump_actions):
+            ttk.Button(shortcuts, text=label, command=command).grid(
+                row=0,
+                column=col,
+                sticky="ew",
+                padx=(0 if col == 0 else 7, 0),
+            )
+
+        self.event_overview = tk.StringVar(value="Load Game.ini to see seasonal progress.")
+        ttk.Label(shortcuts, textvariable=self.event_overview, style="Muted.TLabel",
+                  wraplength=900).grid(row=1, column=0, columnspan=4, sticky="w", pady=(6, 0))
+
+        profiles = self.section(tab, "Profile presets", 5)
+        profiles.columnconfigure(1, weight=1)
+        ttk.Label(profiles, text="Profile").grid(row=0, column=0, sticky="w", padx=(0, 8))
+        self.profile_preset_combo = ttk.Combobox(
+            profiles,
+            textvariable=self.profile_preset_var,
+            state="readonly",
+        )
+        self.profile_preset_combo.grid(row=0, column=1, sticky="ew")
+        self.profile_preset_combo.bind(
+            "<<ComboboxSelected>>",
+            lambda _e: self._refresh_profile_preset_description(),
+        )
+        self.add_tooltip(
+            self.profile_preset_combo,
+            "Choose a built-in or custom profile. Applying a profile changes the "
+            "editor first; use Save changes to write it to the config files.",
+        )
+        apply_profile_button = ttk.Button(
+            profiles,
+            text="Apply",
+            command=self.apply_profile_preset,
+        )
+        apply_profile_button.grid(row=0, column=2, padx=(8, 0))
+        self.add_tooltip(
+            apply_profile_button,
+            "Loads the selected profile into the editor. It is not written to disk "
+            "until you click Save changes.",
+        )
+        ttk.Button(
+            profiles,
+            text="Save current...",
+            command=self.save_current_as_profile,
+        ).grid(row=0, column=3, padx=(8, 0))
+        ttk.Button(
+            profiles,
+            text="Delete custom",
+            command=self.delete_custom_profile,
+        ).grid(row=0, column=4, padx=(8, 0))
+        ttk.Label(
+            profiles,
+            textvariable=self.profile_preset_description,
+            style="Muted.TLabel",
+            wraplength=900,
+            justify="left",
+        ).grid(row=1, column=0, columnspan=5, sticky="w", pady=(6, 0))
+
+        activity = self.section(tab, "Recent changes / activity", 6)
+        activity.columnconfigure(0, weight=1)
+        self.activity_list = tk.Listbox(
+            activity,
+            height=6,
+            exportselection=False,
+        )
+        self.activity_list.grid(row=0, column=0, sticky="ew")
+        self.activity_list.bind(
+            "<Double-Button-1>",
+            self._open_selected_activity,
+        )
+        self.add_tooltip(
+            self.activity_list,
+            "Recent Activity records meaningful AngelTune actions. Double-click a "
+            "saved-config entry to view its changed values, or a diagnostic export "
+            "to reveal that file in Explorer.",
+        )
+
+        activity_hint = ttk.Label(
+            activity,
+            text=(
+                "Activity is grouped by session. Double-click saved config changes for details. "
+                "Double-click a diagnostic export/download to reveal it in Explorer."
+            ),
+            style="Muted.TLabel",
+            wraplength=720,
+            justify="left",
+        )
+        activity_hint.grid(row=1, column=0, sticky="w", pady=(6, 0))
+
+        activity_buttons = ttk.Frame(activity)
+        activity_buttons.grid(row=0, column=1, rowspan=2, sticky="ns", padx=(8, 0))
+        ttk.Button(
+            activity_buttons,
+            text="Clear",
+            command=self.clear_recent_activity,
+        ).pack(fill="x")
+        gremlin_toggle = ttk.Checkbutton(
+            activity_buttons,
+            text="Gremlin messages",
+            variable=self.personality_enabled,
+            command=self._toggle_personality,
+        )
+        gremlin_toggle.pack(anchor="w", pady=(8, 0))
+        self.add_tooltip(
+            gremlin_toggle,
+            "Controls AngelTune's playful personality messages and helper text. "
+            "Turning it off switches those texts to neutral wording without "
+            "disabling features or Recent Activity logging.",
+        )
+
+        startup_warning_toggle = ttk.Checkbutton(
+            activity_buttons,
+            text="Show startup warning",
+            variable=self.show_startup_warning,
+            command=self._toggle_startup_warning,
+        )
+        startup_warning_toggle.pack(anchor="w", pady=(5, 0))
+        self.add_tooltip(
+            startup_warning_toggle,
+            "Controls the warning dialog shown when AngelTune starts. "
+            "It does not disable the first-run welcome, What's New, or other features.",
+        )
+
+        updates = self.section(tab, "AngelTune updates", 7)
+        updates.columnconfigure(0, weight=1)
+
+        update_left = ttk.Frame(updates)
+        update_left.grid(row=0, column=0, sticky="ew")
+        update_left.columnconfigure(0, weight=1)
+
+        ttk.Label(
+            update_left,
+            textvariable=self.update_status,
+            style="HomeCardValue.TLabel",
+            wraplength=650,
+            justify="left",
+        ).grid(row=0, column=0, sticky="w")
+
+        update_startup_toggle = ttk.Checkbutton(
+            update_left,
+            text="Check GitHub for updates when AngelTune starts",
+            variable=self.check_updates_on_startup,
+            command=self._update_startup_check_setting,
+        )
+        update_startup_toggle.grid(row=1, column=0, sticky="w", pady=(6, 0))
+        self.add_tooltip(
+            update_startup_toggle,
+            "When enabled, AngelTune contacts GitHub once after startup to compare "
+            "the latest release version. It does not keep polling in the background.",
+        )
+
+        update_buttons = ttk.Frame(updates)
+        update_buttons.grid(row=0, column=1, rowspan=2, sticky="e", padx=(12, 0))
+
+        check_now_button = ttk.Button(
+            update_buttons,
+            text="Check now",
+            command=lambda: self.check_for_updates(silent=False),
+        )
+        check_now_button.pack(side="left")
+        self.add_tooltip(
+            check_now_button,
+            "Performs one manual GitHub release check right now.",
+        )
+
+        latest_release_button = ttk.Button(
+            update_buttons,
+            text="Latest release",
+            command=self.open_latest_release,
+        )
+        latest_release_button.pack(side="left", padx=(7, 0))
+        self.add_tooltip(
+            latest_release_button,
+            "Opens the latest AngelTune GitHub release page in your browser.",
+        )
+
+        release_notes_button = ttk.Button(
+            update_buttons,
+            text="Release notes",
+            command=self.show_latest_release_notes,
+        )
+        release_notes_button.pack(side="left", padx=(7, 0))
+        self.add_tooltip(
+            release_notes_button,
+            "Shows the release notes returned by GitHub after an update check.",
+        )
+
+        download_update_button = ttk.Button(
+            update_buttons,
+            text="Download ZIP",
+            command=self.download_latest_release_zip,
+        )
+        download_update_button.pack(side="left", padx=(7, 0))
+        self.add_tooltip(
+            download_update_button,
+            "Downloads the ZIP asset from the latest GitHub release after Check now has loaded its asset list.",
+        )
+
+        version_history_button = ttk.Button(
+            update_buttons,
+            text="Version history",
+            command=self.show_version_history,
+        )
+        version_history_button.pack(side="left", padx=(7, 0))
+        self.add_tooltip(
+            version_history_button,
+            "Shows AngelTune's built-in release history and notable changes.",
+        )
+
+        ttk.Label(
+            updates,
+            text=(
+                "The startup check contacts GitHub once only when you opt in. "
+                "It does not keep polling in the background."
+            ),
+            style="Muted.TLabel",
+            wraplength=900,
+            justify="left",
+        ).grid(row=2, column=0, columnspan=2, sticky="w", pady=(7, 0))
+
+        appearance = self.section(tab, "Interface & app behavior", 8)
+        appearance.columnconfigure(5, weight=1)
+
+        compact_toggle = ttk.Checkbutton(
+            appearance,
+            text="Compact mode",
+            variable=self.compact_mode,
+            command=self._toggle_compact_mode,
+        )
+        compact_toggle.grid(row=0, column=0, sticky="w")
+        self.add_tooltip(
+            compact_toggle,
+            "Reduces common button/tab spacing so more controls fit on screen.",
+        )
+
+        ttk.Label(appearance, text="UI scale").grid(row=0, column=1, sticky="e", padx=(14, 5))
+        ui_scale_combo = ttk.Combobox(
+            appearance,
+            textvariable=self.ui_scale_var,
+            values=["90%", "100%", "110%", "125%", "150%"],
+            state="readonly",
+            width=8,
+        )
+        ui_scale_combo.grid(row=0, column=2, sticky="w")
+        ui_scale_combo.bind("<<ComboboxSelected>>", lambda _e: self._apply_ui_scale_setting())
+        self.add_tooltip(
+            ui_scale_combo,
+            "Resizes AngelTune text, controls, tabs, spacing, and lists immediately. The selected scale is also saved for the next launch.",
+        )
+
+        portable_toggle = ttk.Checkbutton(
+            appearance,
+            text="Portable mode",
+            variable=self.portable_mode_var,
+            command=self._toggle_portable_mode,
+        )
+        portable_toggle.grid(row=0, column=3, sticky="w", padx=(14, 0))
+        self.add_tooltip(
+            portable_toggle,
+            "Uses portable.flag beside AngelTune so app settings/recovery live in AngelTune_Data next to the EXE after restart.",
+        )
+
+        ttk.Button(
+            appearance,
+            text="Unsaved changes...",
+            command=self.show_config_diff_viewer,
+        ).grid(row=0, column=4, sticky="w", padx=(14, 0))
+
+        ttk.Label(
+            appearance,
+            textvariable=self.external_watch_status,
+            style="Muted.TLabel",
+            wraplength=900,
+            justify="left",
+        ).grid(row=1, column=0, columnspan=6, sticky="w", pady=(7, 0))
+
+        ttk.Label(
+            appearance,
+            text="Shortcuts: Ctrl+S Save  |  Ctrl+R Reload  |  Ctrl+F Find  |  Ctrl+B Backup  |  Ctrl+P Preview  |  Ctrl+Z Undo outside text fields",
+            style="Muted.TLabel",
+            wraplength=980,
+            justify="left",
+        ).grid(row=2, column=0, columnspan=6, sticky="w", pady=(5, 0))
+
+        changelog = self.section(tab, f"What's new in v{APP_VERSION}", 9)
+        changelog.columnconfigure(0, weight=1)
+        latest_items = VERSION_HISTORY[0][1] if VERSION_HISTORY else []
+        ttk.Label(
+            changelog,
+            text="\n".join(f"• {item}" for item in latest_items[:4]),
             wraplength=900,
             justify="left",
         ).grid(row=0, column=0, sticky="w")
+        ttk.Button(
+            changelog,
+            text="Full version history",
+            command=self.show_version_history,
+        ).grid(row=0, column=1, sticky="e", padx=(12, 0))
+
+        safety = ttk.Frame(tab, padding=(14, 12), style="HomeFooter.TFrame")
+        safety.grid(row=10, column=0, sticky="ew", padx=10, pady=(10, 12))
+        safety.columnconfigure(0, weight=1)
+
+        ttk.Label(
+            safety,
+            text="♡ Safe scope",
+            style="HomeFooterTitle.TLabel",
+        ).grid(row=0, column=0, sticky="w")
+
+        ttk.Label(
+            safety,
+            textvariable=self.home_safe_scope_text,
+            style="HomeFooterText.TLabel",
+            wraplength=980,
+            justify="left",
+        ).grid(row=1, column=0, sticky="w", pady=(4, 0))
+
+        ttk.Label(
+            safety,
+            text="Made by Angel ♡  Steam: AngelNeedsSupervision",
+            style="HomeFooterText.TLabel",
+        ).grid(row=2, column=0, sticky="e", pady=(8, 0))
+
+        self._refresh_personality_copy()
+        self._refresh_pinned_actions()
+        self._refresh_activity_list()
+        self._refresh_profile_preset_choices()
+
+    def _quick_action_catalog(self):
+        return {
+            "save": ("Save changes", self.save_changes),
+            "reload": ("Reload from disk", self.load_files),
+            "diff": ("Config diff viewer", self.show_config_diff_viewer),
+            "backup": ("Create backup", self.create_manual_backup),
+            "undo": ("Undo since load", self.undo_since_load),
+            "reset_tab": ("Reset current tab", self.reset_current_tab),
+            "health": ("Config health check", self.run_config_health_check),
+            "random_text_hat": ("Randomize Text Hat", self.randomize_text_hat_now),
+            "open_folder": ("Open config folder", self.open_folder),
+            "diagnostics": ("Export diagnostics", self.export_diagnostics),
+            "report_bug": ("Report a bug", self.report_bug),
+            "about": ("About AngelTune", self.show_about),
+        }
+
+    def _refresh_pinned_actions(self):
+        if not hasattr(self, "pinned_actions_frame"):
+            return
+        for child in self.pinned_actions_frame.winfo_children():
+            child.destroy()
+
+        catalog = self._quick_action_catalog()
+        valid = [item for item in self.pinned_quick_actions if item in catalog]
+        if not valid:
+            valid = list(DEFAULT_PINNED_ACTIONS)
+            self.pinned_quick_actions = valid
+
+        visible = valid[:6]
+        for col in range(len(visible)):
+            self.pinned_actions_frame.columnconfigure(col, weight=1, uniform="pinned")
+
+        for i, action_id in enumerate(visible):
+            label, command = catalog[action_id]
+            pinned_button = ttk.Button(
+                self.pinned_actions_frame,
+                text=label,
+                command=command,
+                style="Accent.TButton" if action_id == "save" else "TButton",
+            )
+            pinned_button.grid(
+                row=0,
+                column=i,
+                sticky="ew",
+                padx=(0 if i == 0 else 7, 0),
+                pady=0,
+            )
+            self.add_tooltip(
+                pinned_button,
+                HOME_ACTION_TOOLTIPS.get(label, ""),
+            )
+
+    def customize_pinned_actions(self):
+        catalog = self._quick_action_catalog()
+        ids = list(catalog.keys())
+
+        win = tk.Toplevel(self)
+        win.title("AngelTune - Pinned Quick Actions")
+        win.transient(self)
+        win.geometry("520x500")
+        frame = ttk.Frame(win, padding=14)
+        frame.pack(fill="both", expand=True)
+        frame.rowconfigure(1, weight=1)
+        frame.columnconfigure(0, weight=1)
+
+        ttk.Label(
+            frame,
+            text="Choose up to 6 actions to pin on Home.",
+            wraplength=470,
+            justify="left",
+        ).grid(row=0, column=0, sticky="w", pady=(0, 8))
+
+        box = tk.Listbox(
+            frame,
+            selectmode="multiple",
+            exportselection=False,
+            height=14,
+        )
+        box.grid(row=1, column=0, sticky="nsew")
+        for i, action_id in enumerate(ids):
+            box.insert(tk.END, catalog[action_id][0])
+            if action_id in self.pinned_quick_actions:
+                box.selection_set(i)
+
+        buttons = ttk.Frame(frame)
+        buttons.grid(row=2, column=0, sticky="e", pady=(10, 0))
+
+        def save_pins():
+            selected = list(box.curselection())
+            if len(selected) > 6:
+                messagebox.showwarning(
+                    APP_NAME,
+                    "Choose at most 6 pinned actions.",
+                    parent=win,
+                )
+                return
+            self.pinned_quick_actions = [ids[i] for i in selected]
+            if not self.pinned_quick_actions:
+                self.pinned_quick_actions = list(DEFAULT_PINNED_ACTIONS)
+            self._save_tool_settings()
+            self._refresh_pinned_actions()
+            self._log_activity("Pinned Quick Actions updated.")
+            win.destroy()
+
+        ttk.Button(buttons, text="Cancel", command=win.destroy).pack(side="left")
+        ttk.Button(
+            buttons,
+            text="Save pins",
+            command=save_pins,
+            style="Accent.TButton",
+        ).pack(side="left", padx=(8, 0))
+
+    def _personality_text(self, playful, neutral):
+        return playful if self.personality_enabled.get() else neutral
+
+    def _refresh_personality_copy(self):
+        enabled = self.personality_enabled.get()
+
+        self.home_personality_tagline.set(
+            "Your cute little Tower Unite config gremlin."
+            if enabled
+            else "Tower Unite configuration editor."
+        )
+        self.home_personality_subtagline.set(
+            "Everything important, without digging through INI files by hand. :3"
+            if enabled
+            else "Edit supported settings without manually digging through INI files."
+        )
+        self.home_safe_scope_text.set(
+            (
+                "AngelTune edits known values in Game.ini and GameUserSettings.ini only. "
+                "No injection, no executable patching, no game-package edits. "
+                "Experimental options are labeled and backups help keep the config gremlin supervised."
+            )
+            if enabled
+            else (
+                "AngelTune edits known values in Game.ini and GameUserSettings.ini only. "
+                "No injection, no executable patching, no game-package edits. "
+                "Experimental options are labeled and automatic backups help protect your configuration."
+            )
+        )
+
+        if not enabled:
+            self.gremlin_status.set("Personality messages disabled.")
+
+        self._refresh_activity_list()
+
+    def _gremlin_say(self, message=None):
+        if not self.personality_enabled.get():
+            self.gremlin_status.set("Personality messages disabled.")
+            return
+        self.gremlin_status.set(message or random.choice(GREMLIN_MESSAGES))
+
+    def _toggle_personality(self):
+        self._save_tool_settings()
+        if self.personality_enabled.get():
+            self._gremlin_say(
+                "Gremlin messages enabled. Poor decision. Excellent taste. ♡"
+            )
+        else:
+            self.gremlin_status.set("Personality messages disabled.")
+
+        self._refresh_personality_copy()
+        self._log_activity(
+            "Gremlin messages enabled."
+            if self.personality_enabled.get()
+            else "Gremlin messages disabled."
+        )
+
+    def _toggle_startup_warning(self):
+        self._save_tool_settings()
+        enabled = self.show_startup_warning.get()
+
+        if self.personality_enabled.get():
+            self._gremlin_say(
+                "Startup warning enabled. Responsible gremlin behavior detected. ♡"
+                if enabled
+                else "Startup warning disabled. You know the rules now... probably. :3"
+            )
+        else:
+            self.gremlin_status.set(
+                "Startup warning enabled."
+                if enabled
+                else "Startup warning disabled."
+            )
+
+        self._log_activity(
+            "Startup warning enabled."
+            if enabled
+            else "Startup warning disabled."
+        )
+
+    def _log_activity(self, message, details=None, file_path=None):
+        item = {
+            "time": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+            "message": str(message),
+            "session": self.session_id,
+        }
+        if details:
+            item["details"] = str(details)
+        if file_path:
+            item["file_path"] = str(file_path)
+
+        self.recent_activity.insert(0, item)
+        self.recent_activity = self.recent_activity[:25]
+
+        data = dict(self.app_settings)
+        data["recent_activity"] = list(self.recent_activity)
+        self.app_settings = data
+        save_app_settings(data)
+        self._refresh_activity_list()
+
+    def _format_change_details(self, rows, heading, reverse=False):
+        lines = [str(heading), ""]
+        for source, key, old_value, new_value in rows:
+            before = new_value if reverse else old_value
+            after = old_value if reverse else new_value
+            lines.extend(
+                [
+                    str(source),
+                    str(key),
+                    f"  {before} -> {after}",
+                    "",
+                ]
+            )
+        return "\n".join(lines).rstrip()
+
+    def _open_selected_activity(self, _event=None):
+        if not hasattr(self, "activity_list"):
+            return
+        selection = self.activity_list.curselection()
+        if not selection:
+            return
+        index = int(selection[0])
+        visible = getattr(self, "_activity_visible_items", [])
+        if index < 0 or index >= len(visible):
+            return
+        item = visible[index]
+        if not isinstance(item, dict):
+            return
+
+        file_path = str(item.get("file_path", "")).strip()
+        if file_path:
+            self._reveal_file_in_explorer(file_path)
+            return
+
+        details = str(item.get("details", "")).strip()
+        if details:
+            self._show_text_window(
+                "AngelTune - Activity details",
+                details,
+                width=94,
+                height=28,
+            )
+
+    def _reveal_file_in_explorer(self, file_path):
+        path = Path(file_path)
+        target = path if path.exists() else path.parent
+
+        if not target.exists():
+            messagebox.showerror(
+                APP_NAME,
+                "The exported file and its parent folder no longer exist:\n"
+                + str(path),
+            )
+            return
+
+        try:
+            if os.name == "nt":
+                if path.exists() and path.is_file():
+                    subprocess.Popen(
+                        ["explorer.exe", "/select,", str(path)]
+                    )
+                else:
+                    os.startfile(str(target))
+            elif sys.platform == "darwin":
+                subprocess.Popen(["open", "-R", str(path if path.exists() else target)])
+            else:
+                subprocess.Popen(["xdg-open", str(target if target.is_dir() else target.parent)])
+        except Exception as exc:
+            messagebox.showerror(
+                APP_NAME,
+                f"Could not open the file location:\n{exc}",
+            )
+
+    def _refresh_activity_list(self):
+        if not hasattr(self, "activity_list"):
+            return
+        self.activity_list.delete(0, tk.END)
+        self._activity_visible_items = []
+        if not self.recent_activity:
+            self.activity_list.insert(
+                tk.END,
+                (
+                    "No activity yet. Suspiciously peaceful. :3"
+                    if self.personality_enabled.get()
+                    else "No activity recorded yet."
+                ),
+            )
+            self._activity_visible_items.append(None)
+            return
+
+        current_items = [
+            item for item in self.recent_activity[:25]
+            if item.get("session") == self.session_id
+        ]
+        previous_items = [
+            item for item in self.recent_activity[:25]
+            if item.get("session") != self.session_id
+        ]
+
+        def add_group(title, items):
+            if not items:
+                return
+            self.activity_list.insert(tk.END, f"--- {title} ---")
+            self._activity_visible_items.append(None)
+            for item in items:
+                message = str(item.get("message", ""))
+                file_path = str(item.get("file_path", "")).strip()
+                if file_path and file_path not in message:
+                    message = f"{message} - {file_path}"
+                self.activity_list.insert(
+                    tk.END,
+                    f'{item.get("time", "?")}  -  {message}',
+                )
+                self._activity_visible_items.append(item)
+
+        add_group("This session", current_items[:12])
+        add_group("Previous sessions", previous_items[:12])
+
+    def clear_recent_activity(self):
+        self.recent_activity = []
+        data = dict(self.app_settings)
+        data["recent_activity"] = []
+        self.app_settings = data
+        save_app_settings(data)
+        self._refresh_activity_list()
+        self._gremlin_say("Activity log cleared. Evidence? What evidence? :3")
+
+    def _all_profile_presets(self):
+        names = list(BUILTIN_PROFILE_PRESETS.keys())
+        for name in sorted(self.custom_profile_presets, key=str.lower):
+            if name not in names:
+                names.append(name)
+        return names
+
+    def _refresh_profile_preset_choices(self):
+        if not hasattr(self, "profile_preset_combo"):
+            return
+        values = self._all_profile_presets()
+        self.profile_preset_combo["values"] = values
+        if self.profile_preset_var.get() not in values and values:
+            self.profile_preset_var.set(values[0])
+        self._refresh_profile_preset_description()
+
+    def _refresh_profile_preset_description(self):
+        name = self.profile_preset_var.get().strip()
+        if name in BUILTIN_PROFILE_PRESETS:
+            desc = BUILTIN_PROFILE_PRESETS[name].get("description", "")
+            self.profile_preset_description.set(
+                f"Built-in profile - {desc}"
+            )
+        elif name in self.custom_profile_presets:
+            self.profile_preset_description.set(
+                "Custom profile - full editable AngelTune state saved by you."
+            )
+        else:
+            self.profile_preset_description.set("Choose a profile preset.")
+
+    def _apply_profile_data(self, data):
+        style = data.get("hud_style")
+        if style in HUD_STYLES:
+            self.hud_style.set(style)
+            self._update_hud_preview()
+
+        for key, value in data.get("game_vars", {}).items():
+            var = self.vars.get(key)
+            if var is not None:
+                self._set_tk_var_from_preset(var, value)
+
+        for key, value in data.get("game_user_settings_vars", {}).items():
+            var = self.gus_vars.get(key)
+            if var is not None:
+                self._set_tk_var_from_preset(var, value)
+
+        for key, value in data.get("volumes_percent", {}).items():
+            var = self.volume_vars.get(key)
+            if var is not None:
+                try:
+                    pct = max(0.0, min(100.0, float(value)))
+                    var.set(pct)
+                    if key in self.volume_value_labels:
+                        self.volume_value_labels[key].set(
+                            f"{int(round(pct))}%"
+                            if abs(pct - round(pct)) < 0.0001
+                            else f"{pct:.1f}%"
+                        )
+                except Exception:
+                    pass
+
+        for key, value in data.get("region_filters", {}).items():
+            var = self.region_vars.get(key)
+            if var is not None:
+                var.set(bool(value))
+
+        for key, value in data.get("colors", {}).items():
+            row = self.color_rows.get(key)
+            if row is None:
+                continue
+            if value is None:
+                row.load_as_game_default()
+            elif isinstance(value, str):
+                try:
+                    row.load(value)
+                except Exception:
+                    pass
+
+        for key, hex_value in data.get("colors_hex", {}).items():
+            row = self.color_rows.get(key)
+            if row is None:
+                continue
+            try:
+                rgb = hex_to_rgb01(normalize_hex_color(hex_value))
+                row.load(rgba_string(rgb, 1.0))
+            except Exception:
+                pass
+
+        display_mode = data.get("display_mode")
+        if display_mode:
+            self.display_mode.set(str(display_mode))
+
+        resolution_preset = data.get("resolution_preset")
+        if resolution_preset:
+            self.resolution_preset.set(str(resolution_preset))
+
+        self._mark_dirty()
+        self.update_dashboard()
+
+    def apply_profile_preset(self):
+        name = self.profile_preset_var.get().strip()
+        if name in BUILTIN_PROFILE_PRESETS:
+            data = BUILTIN_PROFILE_PRESETS[name]
+        else:
+            data = self.custom_profile_presets.get(name)
+
+        if not isinstance(data, dict):
+            messagebox.showinfo(APP_NAME, "Choose a profile preset first.")
+            return
+
+        before = self._capture_editor_snapshot()
+        old_suppress = self._suppress_dirty
+        self._suppress_dirty = True
+        try:
+            self._apply_profile_data(data)
+            after = self._capture_editor_snapshot()
+            self._restore_editor_snapshot(before)
+        finally:
+            self._suppress_dirty = old_suppress
+
+        rows = self._snapshot_change_rows_between(before, after)
+        if not self._confirm_preset_preview(name, rows):
+            self.status.set(f'Profile "{name}" preview cancelled.')
+            return
+
+        self._apply_profile_data(data)
+        self.status.set(
+            f'Profile "{name}" loaded into the editor. Click Save changes to write it.'
+        )
+        self._log_activity(f'Profile preset "{name}" applied to the editor ({len(rows)} change(s)).')
+        self._gremlin_say(f'Profile "{name}" loaded. Tiny makeover complete. ♡')
+
+    def save_current_as_profile(self):
+        if not self.loaded_path and not self.loaded_user_settings_path:
+            messagebox.showwarning(APP_NAME, "Load the config files first.")
+            return
+        name = simpledialog.askstring(
+            APP_NAME,
+            "Custom profile name:",
+            parent=self,
+        )
+        if name is None:
+            return
+        name = name.strip()
+        if not name:
+            return
+        if name in BUILTIN_PROFILE_PRESETS:
+            messagebox.showwarning(
+                APP_NAME,
+                "That name belongs to a built-in profile. Pick another name.",
+            )
+            return
+        self.custom_profile_presets[name] = self._capture_preset_state()
+        self._save_tool_settings()
+        self._refresh_profile_preset_choices()
+        self.profile_preset_var.set(name)
+        self._refresh_profile_preset_description()
+        self._log_activity(f'Custom profile "{name}" saved.')
+        self.status.set(f'Custom profile "{name}" saved.')
+
+    def delete_custom_profile(self):
+        name = self.profile_preset_var.get().strip()
+        if name in BUILTIN_PROFILE_PRESETS:
+            messagebox.showinfo(APP_NAME, "Built-in profiles cannot be deleted.")
+            return
+        if name not in self.custom_profile_presets:
+            messagebox.showinfo(APP_NAME, "Choose a custom profile first.")
+            return
+        if not messagebox.askyesno(
+            APP_NAME,
+            f'Delete custom profile "{name}"?',
+        ):
+            return
+        del self.custom_profile_presets[name]
+        self._save_tool_settings()
+        self.profile_preset_var.set("Angel")
+        self._refresh_profile_preset_choices()
+        self._log_activity(f'Custom profile "{name}" deleted.')
+
+    def _privacy_path(self, value):
+        if not value:
+            return "not loaded"
+        text = str(value)
+        try:
+            home = str(Path.home())
+            if home and text.lower().startswith(home.lower()):
+                text = "%USERPROFILE%" + text[len(home):]
+        except Exception:
+            pass
+        return text
+
+    def _diagnostic_report_text(self):
+        game_known = (
+            set(self.vars)
+            | set(self.volume_vars)
+            | set(self.color_rows)
+            | {"HUD.Mode", "Chat.RegionFilters"}
+        )
+        game_matches = len(set(self.values) & game_known)
+        gus_matches = len(set(self.user_settings_values) & set(self.gus_vars))
+
+        lines = [
+            "AngelTune Diagnostic Report",
+            "==========================",
+            f"Generated: {datetime.now().isoformat(timespec='seconds')}",
+            f"AngelTune version: {APP_VERSION}",
+            f"OS: {platform.system()} {platform.release()} ({platform.machine()})",
+            f"Python runtime: {sys.version.split()[0]}",
+            "",
+            "Config loading",
+            "--------------",
+            f"Game.ini: {self._privacy_path(self.loaded_path or self.path.get())}",
+            f"Game.ini encoding: {self.encoding}",
+            f"Game.ini parsed keys: {len(self.values)}",
+            f"Game.ini AngelTune key matches: {game_matches}",
+            f"GameUserSettings.ini: {self._privacy_path(self.loaded_user_settings_path or self.user_settings_path.get())}",
+            f"GameUserSettings.ini encoding: {self.user_settings_encoding}",
+            f"GameUserSettings.ini parsed keys: {len(self.user_settings_values)}",
+            f"GameUserSettings.ini AngelTune key matches: {gus_matches}",
+            "",
+            "AngelTune state",
+            "---------------",
+            f"Unsaved changes: {'yes' if self.is_dirty else 'no'}",
+            f"Random Text Hat monitoring: {'on' if self.random_text_hat_enabled.get() else 'off'}",
+            f"Startup update checks: {'on' if self.check_updates_on_startup.get() else 'off'}",
+            f"Health summary: {self.health_summary_var.get() if hasattr(self, 'health_summary_var') else 'not checked'}",
+            f"Recent activity entries: {len(self.recent_activity)}",
+            "",
+            "Privacy",
+            "-------",
+            "This report intentionally omits Text Hat text, Steam/profile IDs,",
+            "config values, preset contents, and other personal content.",
+        ]
+        return "\n".join(lines)
+
+    def export_diagnostics(self):
+        filename = filedialog.asksaveasfilename(
+            parent=self,
+            title="Export AngelTune diagnostics",
+            defaultextension=".txt",
+            initialfile=f"AngelTune_v{APP_VERSION}_diagnostics.txt",
+            filetypes=[("Text files", "*.txt"), ("All files", "*.*")],
+        )
+        if not filename:
+            return None
+        try:
+            Path(filename).write_text(
+                self._diagnostic_report_text(),
+                encoding="utf-8",
+            )
+        except Exception as exc:
+            messagebox.showerror(APP_NAME, f"Could not export diagnostics:\n{exc}")
+            return None
+        exported_path = Path(filename).resolve()
+        self.status.set(f"Diagnostic report exported: {exported_path}")
+        self._log_activity(
+            "Diagnostic report exported",
+            file_path=str(exported_path),
+        )
+        self._gremlin_say("Diagnostics exported. No Text Hat secrets were snitched. ♡")
+        return exported_path
+
+    def report_bug(self):
+        create_report = messagebox.askyesno(
+            "Report an AngelTune bug ♡",
+            "Open the AngelTune GitHub issue page?\n\n"
+            "Would you like to export a privacy-friendly diagnostic report first?",
+            parent=self,
+        )
+        if create_report:
+            self.export_diagnostics()
+
+        body = (
+            f"AngelTune version: v{APP_VERSION}\n\n"
+            "What happened?\n\n"
+            "What did you expect to happen?\n\n"
+            "Steps to reproduce:\n1. \n2. \n3. \n\n"
+            "If useful, attach the diagnostic report generated by AngelTune."
+        )
+        query = urllib.parse.urlencode(
+            {
+                "title": f"[Bug] AngelTune v{APP_VERSION} - ",
+                "body": body,
+            }
+        )
+        try:
+            webbrowser.open(GITHUB_NEW_ISSUE_URL + "?" + query)
+            self._log_activity("GitHub issue helper opened.")
+            self._gremlin_say("Bug report portal opened. The gremlin is under investigation.")
+        except Exception as exc:
+            messagebox.showerror(APP_NAME, f"Could not open GitHub:\n{exc}")
 
     def _build_favorites_tab(self):
         tab = self.create_scrollable_tab("Favs")
@@ -2194,16 +5329,43 @@ class App(tk.Tk):
             textvariable=self.favorite_option_var,
             state="readonly",
         )
-        self.favorite_option_combo.grid(row=1, column=0, sticky="ew")
+        self.favorite_option_combo.grid(row=1, column=0, columnspan=2, sticky="ew")
+
+        self.favorite_add_folder_combo = ttk.Combobox(
+            box,
+            textvariable=self.favorite_add_folder_var,
+            state="readonly",
+            width=18,
+        )
+        self.favorite_add_folder_combo.grid(row=1, column=2, sticky="ew", padx=(8, 0))
+        self.add_tooltip(
+            self.favorite_add_folder_combo,
+            "Choose which Favorites folder receives the new shortcut.",
+        )
+
         ttk.Button(box, text="Add", command=self.add_favorite_from_combo).grid(
-            row=1, column=1, padx=(8, 0)
-        )
-        ttk.Button(box, text="Remove", command=self.remove_selected_favorite).grid(
-            row=1, column=2, padx=(8, 0)
-        )
-        ttk.Button(box, text="Go", command=self.go_to_selected_favorite).grid(
             row=1, column=3, padx=(8, 0)
         )
+
+        ttk.Label(box, text="Show folder").grid(row=2, column=0, sticky="w", pady=(8, 0))
+        self.favorite_folder_filter_combo = ttk.Combobox(
+            box,
+            textvariable=self.favorite_folder_filter_var,
+            state="readonly",
+            width=22,
+        )
+        self.favorite_folder_filter_combo.grid(row=2, column=1, sticky="ew", pady=(8, 0))
+        self.favorite_folder_filter_combo.bind(
+            "<<ComboboxSelected>>", lambda _e: self._refresh_favorites_ui()
+        )
+        ttk.Button(box, text="New folder...", command=self.create_favorite_folder).grid(
+            row=2, column=2, sticky="w", padx=(8, 0), pady=(8, 0)
+        )
+
+        favorite_actions = ttk.Frame(box)
+        favorite_actions.grid(row=2, column=3, sticky="e", pady=(8, 0))
+        ttk.Button(favorite_actions, text="Remove", command=self.remove_selected_favorite).pack(side="left")
+        ttk.Button(favorite_actions, text="Go", command=self.go_to_selected_favorite).pack(side="left", padx=(6, 0))
 
         self.favorites_list = tk.Listbox(
             box,
@@ -2211,7 +5373,7 @@ class App(tk.Tk):
             exportselection=False,
         )
         self.favorites_list.grid(
-            row=2, column=0, columnspan=4, sticky="ew", pady=(8, 0)
+            row=3, column=0, columnspan=4, sticky="ew", pady=(8, 0)
         )
         self.favorites_list.bind(
             "<Double-Button-1>", lambda _e: self.go_to_selected_favorite()
@@ -2239,7 +5401,7 @@ class App(tk.Tk):
             columns=columns,
             show="headings",
             height=12,
-            selectmode="browse",
+            selectmode="extended",
         )
         self.backup_tree.heading("file", text="Backup file")
         self.backup_tree.heading("kind", text="Type")
@@ -2251,18 +5413,68 @@ class App(tk.Tk):
         self.backup_tree.column("size", width=90, anchor="e")
         self.backup_tree.grid(row=1, column=0, columnspan=4, sticky="ew")
 
-        ttk.Button(
+        refresh_backups_button = ttk.Button(
             backup, text="Refresh", command=self.refresh_backup_history
-        ).grid(row=2, column=0, sticky="w", pady=(8, 0))
-        ttk.Button(
+        )
+        refresh_backups_button.grid(row=2, column=0, sticky="w", pady=(8, 0))
+        self.add_tooltip(
+            refresh_backups_button,
+            "Refreshes the backup list from AngelTune's backup folders.",
+        )
+
+        restore_backup_button = ttk.Button(
             backup, text="Restore selected", command=self.restore_selected_backup
-        ).grid(row=2, column=1, sticky="w", padx=(8, 0), pady=(8, 0))
-        ttk.Button(
+        )
+        restore_backup_button.grid(
+            row=2, column=1, sticky="w", padx=(8, 0), pady=(8, 0)
+        )
+        self.add_tooltip(
+            restore_backup_button,
+            "Restores the selected backup over its matching config file. "
+            "AngelTune creates a before_restore backup first.",
+        )
+
+        manual_backup_button = ttk.Button(
             backup, text="Create backup now", command=self.create_manual_backup
-        ).grid(row=2, column=2, sticky="w", padx=(8, 0), pady=(8, 0))
-        ttk.Button(
+        )
+        manual_backup_button.grid(
+            row=2, column=2, sticky="w", padx=(8, 0), pady=(8, 0)
+        )
+        self.add_tooltip(
+            manual_backup_button,
+            HOME_ACTION_TOOLTIPS["Create backup"],
+        )
+
+        open_backup_folder_button = ttk.Button(
             backup, text="Open backup folder", command=self.open_backup_folder
-        ).grid(row=2, column=3, sticky="w", padx=(8, 0), pady=(8, 0))
+        )
+        open_backup_folder_button.grid(
+            row=2, column=3, sticky="w", padx=(8, 0), pady=(8, 0)
+        )
+        self.add_tooltip(
+            open_backup_folder_button,
+            "Opens AngelTune's backup folder in the system file manager.",
+        )
+
+        compare_backups_button = ttk.Button(
+            backup,
+            text="Compare 2 selected backups",
+            command=self.compare_selected_backups,
+        )
+        compare_backups_button.grid(
+            row=3, column=0, columnspan=2, sticky="w", pady=(8, 0)
+        )
+        self.add_tooltip(
+            compare_backups_button,
+            "Ctrl-click exactly two backup rows, then compare their config keys "
+            "without restoring either backup.",
+        )
+
+        ttk.Label(
+            backup,
+            text="Tip: Ctrl-click two backup rows, then compare them.",
+            style="Muted.TLabel",
+        ).grid(row=3, column=2, columnspan=2, sticky="e", pady=(8, 0))
 
         health = self.section(tab, "Config health check", 1)
         self.health_summary_var = tk.StringVar(value="Not checked yet.")
@@ -2272,47 +5484,407 @@ class App(tk.Tk):
             wraplength=820,
             justify="left",
         ).grid(row=0, column=0, sticky="w")
-        ttk.Button(
+        health_check_button = ttk.Button(
             health,
             text="Run health check",
             command=self.run_config_health_check,
-        ).grid(row=1, column=0, sticky="w", pady=(8, 0))
+        )
+        health_check_button.grid(row=1, column=0, sticky="w", pady=(8, 0))
+        self.add_tooltip(
+            health_check_button,
+            HOME_ACTION_TOOLTIPS["Config health check"],
+        )
+
+        cleanup = self.section(tab, "Backup cleanup", 2)
+        ttk.Label(cleanup, text="Keep newest automatic backups per config").grid(
+            row=0, column=0, sticky="w"
+        )
+        keep_spin = ttk.Spinbox(
+            cleanup,
+            from_=1,
+            to=500,
+            textvariable=self.backup_keep_auto,
+            width=8,
+        )
+        keep_spin.grid(row=0, column=1, sticky="w", padx=(8, 0))
+        auto_cleanup_toggle = ttk.Checkbutton(
+            cleanup,
+            text="Clean old auto backups after Save",
+            variable=self.auto_cleanup_backups,
+            command=self._save_tool_settings,
+        )
+        auto_cleanup_toggle.grid(row=0, column=2, sticky="w", padx=(14, 0))
+        cleanup_button = ttk.Button(
+            cleanup,
+            text="Clean old auto backups now",
+            command=lambda: self._cleanup_old_auto_backups(silent=False),
+        )
+        cleanup_button.grid(row=1, column=0, sticky="w", pady=(8, 0))
+        self.add_tooltip(
+            cleanup_button,
+            "Deletes only older .angeltune.auto. backups beyond the keep count. Manual, original, and before_restore backups are never removed.",
+        )
+
+        restore_one_button = ttk.Button(
+            backup,
+            text="Restore single setting...",
+            command=self.restore_single_setting_from_backup,
+        )
+        restore_one_button.grid(row=4, column=0, columnspan=2, sticky="w", pady=(8, 0))
+        self.add_tooltip(
+            restore_one_button,
+            "Restore one key from the selected backup instead of replacing the whole config file.",
+        )
 
     def _save_tool_settings(self):
         data = dict(self.app_settings)
         data["favorites"] = sorted(self.favorite_ids)
+        data["favorite_folders"] = dict(self.favorite_folders)
+        data["favorite_folder_names"] = sorted(self.favorite_folder_names)
         data["color_presets"] = dict(self.custom_color_presets)
         data["text_hat_random_pool"] = sorted(self.text_hat_random_pool)
+        data["check_updates_on_startup"] = bool(self.check_updates_on_startup.get())
+        data["pinned_quick_actions"] = list(self.pinned_quick_actions)
+        data["personality_enabled"] = bool(self.personality_enabled.get())
+        data["show_startup_warning"] = bool(self.show_startup_warning.get())
+        data["recent_activity"] = list(self.recent_activity[:25])
+        data["profile_presets"] = dict(self.custom_profile_presets)
+        data["ui_theme"] = self.ui_theme
+        data["compact_mode"] = bool(self.compact_mode.get())
+        try:
+            data["ui_scale_percent"] = int(self.ui_scale_var.get().replace("%", ""))
+        except Exception:
+            data["ui_scale_percent"] = 100
+        data["developer_mode"] = bool(self.developer_mode.get())
+        data["backup_keep_auto"] = int(self.backup_keep_auto.get())
+        data["auto_cleanup_backups"] = bool(self.auto_cleanup_backups.get())
         self.app_settings = data
         save_app_settings(data)
+
+    def _update_startup_check_setting(self):
+        data = dict(self.app_settings)
+        data["update_check_explicit_opt_in"] = True
+        data["check_updates_on_startup"] = bool(
+            self.check_updates_on_startup.get()
+        )
+        self.app_settings = data
+        save_app_settings(data)
+
+        if self.check_updates_on_startup.get():
+            self.update_status.set("Automatic update check enabled")
+        else:
+            self.update_status.set("Automatic update check disabled")
+
+    def open_latest_release(self):
+        url = self.latest_release_url or GITHUB_LATEST_RELEASE_URL
+        try:
+            webbrowser.open(url)
+        except Exception as exc:
+            messagebox.showerror(
+                APP_NAME,
+                f"Could not open the GitHub release page:\n{exc}",
+            )
+
+    def check_for_updates(self, silent=False):
+        if self._update_check_running:
+            if not silent:
+                self.status.set("An update check is already running.")
+            return
+
+        self._update_check_running = True
+        self.update_status.set("Checking GitHub for updates...")
+        if not silent:
+            self.status.set("Checking GitHub for a newer AngelTune release...")
+
+        thread = threading.Thread(
+            target=self._update_check_worker,
+            args=(silent,),
+            daemon=True,
+        )
+        thread.start()
+
+    def _update_check_worker(self, silent):
+        result = {
+            "ok": False,
+            "version": "",
+            "url": GITHUB_LATEST_RELEASE_URL,
+            "notes": "",
+            "asset_url": "",
+            "asset_name": "",
+            "error": "",
+        }
+        try:
+            request = urllib.request.Request(
+                GITHUB_LATEST_API,
+                headers={
+                    "Accept": "application/vnd.github+json",
+                    "User-Agent": f"AngelTune/{APP_VERSION}",
+                },
+            )
+            with urllib.request.urlopen(request, timeout=5) as response:
+                payload = json.loads(response.read().decode("utf-8"))
+
+            tag = str(payload.get("tag_name", "")).strip()
+            html_url = str(payload.get("html_url", "")).strip()
+            if not version_tuple(tag):
+                raise ValueError("GitHub returned a release without a readable version tag.")
+
+            result["ok"] = True
+            result["version"] = tag.lstrip("vV")
+            result["notes"] = str(payload.get("body", "") or "").strip()
+            if html_url.startswith("https://github.com/"):
+                result["url"] = html_url
+
+            assets = payload.get("assets", [])
+            if isinstance(assets, list):
+                zip_assets = []
+                for asset in assets:
+                    if not isinstance(asset, dict):
+                        continue
+                    name = str(asset.get("name", "") or "").strip()
+                    url = str(asset.get("browser_download_url", "") or "").strip()
+                    if name.lower().endswith(".zip") and url.startswith("https://github.com/"):
+                        zip_assets.append((name, url))
+                if zip_assets:
+                    preferred = next(
+                        (item for item in zip_assets if "windows" in item[0].lower()),
+                        zip_assets[0],
+                    )
+                    result["asset_name"], result["asset_url"] = preferred
+        except urllib.error.HTTPError as exc:
+            result["error"] = f"GitHub returned HTTP {exc.code}."
+        except urllib.error.URLError as exc:
+            reason = getattr(exc, "reason", exc)
+            result["error"] = f"Could not reach GitHub: {reason}"
+        except Exception as exc:
+            result["error"] = f"Update check failed: {exc}"
+
+        try:
+            self.after(0, lambda r=result, s=silent: self._finish_update_check(r, s))
+        except Exception:
+            pass
+
+    def _finish_update_check(self, result, silent):
+        self._update_check_running = False
+
+        if not result.get("ok"):
+            error = result.get("error") or "Could not check for updates."
+            self.update_status.set(error)
+            if not silent:
+                self.status.set(error)
+            return
+
+        latest = result["version"]
+        self.latest_release_version = latest
+        self.latest_release_url = result.get("url") or GITHUB_LATEST_RELEASE_URL
+        self.latest_release_notes = str(result.get("notes", "") or "")
+        self.latest_release_asset_url = str(result.get("asset_url", "") or "")
+        self.latest_release_asset_name = str(result.get("asset_name", "") or "")
+        comparison = compare_versions(APP_VERSION, latest)
+
+        if comparison < 0:
+            self.update_status.set(
+                f"New version available: AngelTune v{latest} ♡ "
+                f"(you have v{APP_VERSION})"
+            )
+            self.status.set(f"AngelTune v{latest} is available on GitHub.")
+
+            last_notified = str(
+                self.app_settings.get("last_notified_update_version", "")
+            )
+            if not silent or last_notified != latest:
+                data = dict(self.app_settings)
+                data["last_notified_update_version"] = latest
+                self.app_settings = data
+                save_app_settings(data)
+
+                open_now = messagebox.askyesno(
+                    "AngelTune update available ♡",
+                    f"AngelTune v{latest} is available on GitHub.\n\n"
+                    f"You are currently using v{APP_VERSION}.\n\n"
+                    "Open the latest release page?",
+                    parent=self,
+                )
+                if open_now:
+                    self.open_latest_release()
+
+        elif comparison == 0:
+            self.update_status.set(
+                f"You're up to date - AngelTune v{APP_VERSION} ♡"
+            )
+            if not silent:
+                self.status.set("AngelTune is up to date.")
+        else:
+            self.update_status.set(
+                f"Local version v{APP_VERSION} is newer than the latest "
+                f"GitHub release (v{latest})."
+            )
+            if not silent:
+                self.status.set(
+                    f"Latest GitHub release is v{latest}; local version is v{APP_VERSION}."
+                )
+
+    def show_latest_release_notes(self):
+        if not self.latest_release_notes:
+            messagebox.showinfo(
+                APP_NAME,
+                "No GitHub release notes are loaded yet.\n\nUse Check now first.",
+            )
+            return
+        version = self.latest_release_version or "latest"
+        self._show_text_window(
+            f"AngelTune v{version} - GitHub release notes",
+            self.latest_release_notes,
+            width=92,
+            height=30,
+        )
+
+    def download_latest_release_zip(self):
+        if not self.latest_release_asset_url:
+            messagebox.showinfo(
+                APP_NAME,
+                "No downloadable ZIP asset is loaded yet.\n\nUse Check now first. If the latest release has a ZIP asset, AngelTune will offer it here.",
+            )
+            return
+
+        name = self.latest_release_asset_name or f"AngelTune_v{self.latest_release_version}.zip"
+        filename = filedialog.asksaveasfilename(
+            parent=self,
+            title="Download latest AngelTune ZIP",
+            defaultextension=".zip",
+            initialfile=name,
+            filetypes=[("ZIP files", "*.zip"), ("All files", "*.*")],
+        )
+        if not filename:
+            return
+
+        self.update_status.set(f"Downloading {name}...")
+        self.status.set(f"Downloading {name} from GitHub...")
+        thread = threading.Thread(
+            target=self._download_release_asset_worker,
+            args=(self.latest_release_asset_url, Path(filename)),
+            daemon=True,
+        )
+        thread.start()
+
+    def _download_release_asset_worker(self, url, destination):
+        error = ""
+        try:
+            request = urllib.request.Request(
+                url,
+                headers={"User-Agent": f"AngelTune/{APP_VERSION}"},
+            )
+            with urllib.request.urlopen(request, timeout=15) as response, destination.open("wb") as out:
+                shutil.copyfileobj(response, out)
+        except Exception as exc:
+            error = str(exc)
+            try:
+                if destination.exists():
+                    destination.unlink()
+            except Exception:
+                pass
+
+        try:
+            self.after(
+                0,
+                lambda d=destination, e=error: self._finish_release_download(d, e),
+            )
+        except Exception:
+            pass
+
+    def _finish_release_download(self, destination, error):
+        if error:
+            self.update_status.set("Update ZIP download failed")
+            messagebox.showerror(APP_NAME, f"Could not download the release ZIP:\n{error}")
+            return
+        path = Path(destination).resolve()
+        self.update_status.set(f"Downloaded: {path.name}")
+        self.status.set(f"Downloaded update ZIP: {path}")
+        self._log_activity("Downloaded AngelTune release ZIP", file_path=str(path))
+        if messagebox.askyesno(APP_NAME, "Download complete.\n\nReveal the ZIP in Explorer?"):
+            self._reveal_file_in_explorer(path)
 
     def _favorite_id(self, rec):
         return rec.get("display", "")
 
+    def _favorite_folder_values(self):
+        return sorted(self.favorite_folder_names, key=str.lower)
+
+    def create_favorite_folder(self):
+        name = simpledialog.askstring(
+            APP_NAME,
+            "Favorites folder name:",
+            parent=self,
+        )
+        if name is None:
+            return
+        name = name.strip()
+        if not name:
+            return
+        self.favorite_folder_names.add(name)
+        self.favorite_add_folder_var.set(name)
+        self._save_tool_settings()
+        self._refresh_favorites_ui()
+        self.status.set(f'Favorites folder "{name}" created.')
+
     def _refresh_favorites_ui(self):
         records = getattr(self, "search_records", [])
         displays = [rec["display"] for rec in records]
+        valid = set(displays)
+        self.favorite_ids.intersection_update(valid)
+        self.favorite_folders = {
+            display: folder
+            for display, folder in self.favorite_folders.items()
+            if display in self.favorite_ids
+        }
+        for display in self.favorite_ids:
+            self.favorite_folders.setdefault(display, "General")
+            self.favorite_folder_names.add(self.favorite_folders[display])
+
         if hasattr(self, "favorite_option_combo"):
             self.favorite_option_combo["values"] = displays
             if self.favorite_option_var.get() not in displays:
                 self.favorite_option_var.set(displays[0] if displays else "")
 
+        folders = self._favorite_folder_values()
+        if hasattr(self, "favorite_add_folder_combo"):
+            self.favorite_add_folder_combo["values"] = folders
+            if self.favorite_add_folder_var.get() not in folders:
+                self.favorite_add_folder_var.set("General")
+        if hasattr(self, "favorite_folder_filter_combo"):
+            filter_values = ["All folders"] + folders
+            self.favorite_folder_filter_combo["values"] = filter_values
+            if self.favorite_folder_filter_var.get() not in filter_values:
+                self.favorite_folder_filter_var.set("All folders")
+
         if hasattr(self, "favorites_list"):
             self.favorites_list.delete(0, tk.END)
-            valid = set(displays)
-            self.favorite_ids.intersection_update(valid)
+            self._favorite_visible = []
+            wanted_folder = self.favorite_folder_filter_var.get()
             for display in displays:
-                if display in self.favorite_ids:
-                    self.favorites_list.insert(tk.END, display)
+                if display not in self.favorite_ids:
+                    continue
+                folder = self.favorite_folders.get(display, "General")
+                if wanted_folder != "All folders" and folder != wanted_folder:
+                    continue
+                self._favorite_visible.append(display)
+                self.favorites_list.insert(tk.END, f"[{folder}]  {display}")
+
+    def _favorite_target_folder(self):
+        folder = self.favorite_add_folder_var.get().strip() or "General"
+        self.favorite_folder_names.add(folder)
+        return folder
 
     def add_favorite_from_combo(self):
         display = self.favorite_option_var.get().strip()
         if not display:
             return
+        folder = self._favorite_target_folder()
         self.favorite_ids.add(display)
+        self.favorite_folders[display] = folder
         self._save_tool_settings()
         self._refresh_favorites_ui()
-        self.status.set(f'Added favorite: {display}')
+        self.status.set(f'Added favorite to {folder}: {display}')
 
     def favorite_current_search(self):
         query = self.search_var.get().strip().lower()
@@ -2332,10 +5904,12 @@ class App(tk.Tk):
         if rec is None:
             self.status.set("Search for a setting first, then add it as a favorite.")
             return
+        folder = self._favorite_target_folder()
         self.favorite_ids.add(rec["display"])
+        self.favorite_folders[rec["display"]] = folder
         self._save_tool_settings()
         self._refresh_favorites_ui()
-        self.status.set(f'Added favorite: {rec["label"]}')
+        self.status.set(f'Added favorite to {folder}: {rec["label"]}')
 
     def remove_selected_favorite(self):
         if not hasattr(self, "favorites_list"):
@@ -2343,8 +5917,12 @@ class App(tk.Tk):
         selection = self.favorites_list.curselection()
         if not selection:
             return
-        display = self.favorites_list.get(selection[0])
+        index = int(selection[0])
+        if index >= len(self._favorite_visible):
+            return
+        display = self._favorite_visible[index]
         self.favorite_ids.discard(display)
+        self.favorite_folders.pop(display, None)
         self._save_tool_settings()
         self._refresh_favorites_ui()
         self.status.set(f'Removed favorite: {display}')
@@ -2354,7 +5932,9 @@ class App(tk.Tk):
         if hasattr(self, "favorites_list"):
             selection = self.favorites_list.curselection()
             if selection:
-                display = self.favorites_list.get(selection[0])
+                index = int(selection[0])
+                if index < len(self._favorite_visible):
+                    display = self._favorite_visible[index]
         if not display:
             display = self.favorite_option_var.get().strip()
         if not display:
@@ -2384,30 +5964,49 @@ class App(tk.Tk):
             loaded.append("Game.ini")
         if self.loaded_user_settings_path:
             loaded.append("GameUserSettings.ini")
-        self.dashboard_config.set(
-            "Configs: " + (" + ".join(loaded) if loaded else "not loaded")
-        )
-        self.dashboard_hud.set(f"HUD: {self.hud_style.get()}")
+
+        loaded_text = " + ".join(loaded) if loaded else "not loaded"
+        self.dashboard_config.set("Configs: " + loaded_text)
+
+        if len(loaded) == 2:
+            self.home_configs_value.set("Both loaded")
+        elif len(loaded) == 1:
+            self.home_configs_value.set(loaded[0])
+        else:
+            self.home_configs_value.set("Not loaded")
+
+        hud_value = self.hud_style.get() or "-"
+        self.dashboard_hud.set(f"HUD: {hud_value}")
+        self.home_hud_value.set(hud_value)
+
         try:
-            x = str(self.gus_vars.get("ResolutionSizeX").get())
-            y = str(self.gus_vars.get("ResolutionSizeY").get())
-            self.dashboard_resolution.set(f"Resolution: {x} x {y}")
+            x = str(self.gus_vars.get("ResolutionSizeX").get()).strip()
+            y = str(self.gus_vars.get("ResolutionSizeY").get()).strip()
+            resolution = f"{x} x {y}" if x and y else "-"
+            self.dashboard_resolution.set(f"Resolution: {resolution}")
+            self.home_resolution_value.set(resolution)
         except Exception:
             self.dashboard_resolution.set("Resolution: -")
+            self.home_resolution_value.set("-")
+
         try:
             text = str(self.vars.get("Item.TextHatText").get())
             shown = text if len(text) <= 34 else text[:31] + "..."
             self.dashboard_text_hat.set(f'Text Hat: "{shown}"')
+            self.home_text_hat_value.set(shown if shown else "(empty)")
         except Exception:
             self.dashboard_text_hat.set("Text Hat: -")
+            self.home_text_hat_value.set("-")
 
         backups = self._all_backup_files()
         if backups:
             latest = max(backups, key=lambda x: x.stat().st_mtime)
             stamp = datetime.fromtimestamp(latest.stat().st_mtime).strftime("%Y-%m-%d %H:%M")
             self.dashboard_backup.set(f"Latest backup: {stamp}")
+            self.home_backup_value.set(stamp)
         else:
             self.dashboard_backup.set("Latest backup: none")
+            self.home_backup_value.set("No backups yet")
 
     def _all_backup_files(self):
         parents = set()
@@ -2432,6 +6031,133 @@ class App(tk.Tk):
                         except Exception:
                             found[str(item)] = item
         return list(found.values())
+
+    def _backup_config_kind(self, path):
+        name = Path(path).name
+        if name.startswith("GameUserSettings.ini"):
+            return "GameUserSettings.ini"
+        if name.startswith("Game.ini"):
+            return "Game.ini"
+        return "Unknown"
+
+    def compare_selected_backups(self):
+        if not hasattr(self, "backup_tree"):
+            return
+        selected = list(self.backup_tree.selection())
+        if len(selected) != 2:
+            messagebox.showinfo(
+                APP_NAME,
+                "Select exactly two backups.\n\nCtrl-click two rows in Backup history.",
+            )
+            return
+
+        paths = [self.backup_history_paths.get(item) for item in selected]
+        if any(path is None or not path.exists() for path in paths):
+            messagebox.showerror(APP_NAME, "One of the selected backups no longer exists.")
+            self.refresh_backup_history()
+            return
+
+        kinds = [self._backup_config_kind(path) for path in paths]
+        if kinds[0] != kinds[1]:
+            messagebox.showwarning(
+                APP_NAME,
+                "Choose two backups of the same config file type.",
+            )
+            return
+
+        paths.sort(key=lambda p: p.stat().st_mtime)
+        older, newer = paths
+
+        try:
+            old_text, _enc1, _nl1 = read_text_preserving(older)
+            new_text, _enc2, _nl2 = read_text_preserving(newer)
+            old_values = parse_key_values(old_text)
+            new_values = parse_key_values(new_text)
+        except Exception as exc:
+            messagebox.showerror(APP_NAME, f"Could not compare backups:\n{exc}")
+            return
+
+        rows = []
+        for key in sorted(set(old_values) | set(new_values), key=str.lower):
+            old = old_values.get(key, "<missing>")
+            new = new_values.get(key, "<missing>")
+            if old != new:
+                rows.append((key, old, new))
+
+        win = tk.Toplevel(self)
+        win.title(f"{APP_NAME} - Backup Compare")
+        win.geometry("1100x650")
+        frame = ttk.Frame(win, padding=12)
+        frame.pack(fill="both", expand=True)
+        frame.rowconfigure(2, weight=1)
+        frame.columnconfigure(0, weight=1)
+
+        ttk.Label(
+            frame,
+            text=f"{kinds[0]} - {len(rows)} difference(s)",
+            style="HeroSub.TLabel",
+        ).grid(row=0, column=0, sticky="w")
+        ttk.Label(
+            frame,
+            text=(
+                f"Older: {older.name}\n"
+                f"Newer: {newer.name}"
+            ),
+            style="Muted.TLabel",
+        ).grid(row=1, column=0, sticky="w", pady=(4, 8))
+
+        tree = ttk.Treeview(
+            frame,
+            columns=("key", "older", "newer"),
+            show="headings",
+        )
+        tree.heading("key", text="Key")
+        tree.heading("older", text="Older backup")
+        tree.heading("newer", text="Newer backup")
+        tree.column("key", width=310, anchor="w")
+        tree.column("older", width=340, anchor="w")
+        tree.column("newer", width=340, anchor="w")
+        tree.grid(row=2, column=0, sticky="nsew")
+
+        scroll = ttk.Scrollbar(frame, orient="vertical", command=tree.yview)
+        scroll.grid(row=2, column=1, sticky="ns")
+        tree.configure(yscrollcommand=scroll.set)
+
+        for key, old, new in rows:
+            tree.insert("", "end", values=(key, old, new))
+
+        buttons = ttk.Frame(frame)
+        buttons.grid(row=3, column=0, columnspan=2, sticky="e", pady=(10, 0))
+
+        def export_compare():
+            filename = filedialog.asksaveasfilename(
+                parent=win,
+                title="Export backup comparison",
+                defaultextension=".txt",
+                initialfile="AngelTune_backup_compare.txt",
+                filetypes=[("Text files", "*.txt"), ("All files", "*.*")],
+            )
+            if not filename:
+                return
+            lines = [
+                "AngelTune Backup Compare",
+                f"Older: {older.name}",
+                f"Newer: {newer.name}",
+                "",
+            ]
+            for key, old, new in rows:
+                lines.extend([key, f"  {old} -> {new}", ""])
+            Path(filename).write_text("\n".join(lines), encoding="utf-8")
+
+        ttk.Button(buttons, text="Export...", command=export_compare).pack(side="left")
+        ttk.Button(buttons, text="Close", command=win.destroy).pack(
+            side="left", padx=(8, 0)
+        )
+
+        self._log_activity(
+            f"Compared two {kinds[0]} backups ({len(rows)} differences)."
+        )
+        self._gremlin_say("Two backups inspected. Temporal config archaeology complete. :3")
 
     def refresh_backup_history(self):
         if not hasattr(self, "backup_tree"):
@@ -2494,14 +6220,161 @@ class App(tk.Tk):
         ):
             return
         try:
-            if target.exists():
-                self._make_backup_for_path(target, "before_restore")
-            shutil.copy2(backup, target)
-            self.load_files()
+            if not self._confirm_discard():
+                return
+            self._restore_config_bytes(backup, target)
+            self.load_files(confirmed=True)
             self.refresh_backup_history()
             self.status.set(f"Restored {backup.name}.")
+            self._log_activity(f"Restored backup {backup.name}.")
+            self._gremlin_say("Backup restored. Timeline repaired. Probably. :3")
         except Exception as e:
             messagebox.showerror(APP_NAME, f"Restore failed:\n{e}")
+
+    def _cleanup_old_auto_backups(self, silent=False):
+        try:
+            keep = max(1, min(500, int(self.backup_keep_auto.get())))
+        except Exception:
+            keep = 20
+            self.backup_keep_auto.set(keep)
+
+        grouped = {}
+        for path in self._all_backup_files():
+            name = path.name.lower()
+            if ".angeltune.auto." not in name:
+                continue
+            base = "GameUserSettings.ini" if path.name.startswith("GameUserSettings.ini") else (
+                "Game.ini" if path.name.startswith("Game.ini") else path.name.split(".angeltune.auto.", 1)[0]
+            )
+            grouped.setdefault(base, []).append(path)
+
+        deleted = 0
+        for _base, paths in grouped.items():
+            paths.sort(key=lambda p: p.stat().st_mtime, reverse=True)
+            for path in paths[keep:]:
+                try:
+                    path.unlink()
+                    deleted += 1
+                except Exception:
+                    pass
+
+        self._save_tool_settings()
+        self.refresh_backup_history()
+        if deleted:
+            self._log_activity(f"Backup cleanup removed {deleted} old automatic backup(s).")
+        if not silent:
+            messagebox.showinfo(
+                APP_NAME,
+                f"Backup cleanup complete.\n\nRemoved {deleted} old automatic backup(s).\nKept newest {keep} per config.\n\nManual, original, and before_restore backups were not touched.",
+            )
+        return deleted
+
+    def restore_single_setting_from_backup(self):
+        if not hasattr(self, "backup_tree"):
+            return
+        selection = self.backup_tree.selection()
+        if not selection:
+            messagebox.showinfo(APP_NAME, "Select a backup first.")
+            return
+        backup = self.backup_history_paths.get(selection[0])
+        if not backup or not backup.exists():
+            messagebox.showerror(APP_NAME, "The selected backup no longer exists.")
+            return
+        if is_tower_running():
+            messagebox.showwarning(APP_NAME, "Close Tower Unite before restoring a setting.")
+            return
+
+        kind = self._backup_config_kind(backup)
+        if kind == "Game.ini":
+            target = self.loaded_path or Path(self.path.get()).expanduser()
+        elif kind == "GameUserSettings.ini":
+            target = self.loaded_user_settings_path or Path(self.user_settings_path.get()).expanduser()
+        else:
+            messagebox.showerror(APP_NAME, "Could not determine which config this backup belongs to.")
+            return
+        if not target.exists():
+            messagebox.showerror(APP_NAME, "The target config file does not exist.")
+            return
+
+        try:
+            backup_text, _be, _bn = read_text_preserving(backup)
+            target_text, target_enc, target_nl = read_text_preserving(target)
+            backup_values = parse_key_values(backup_text)
+            target_values = parse_key_values(target_text)
+        except Exception as exc:
+            messagebox.showerror(APP_NAME, f"Could not read backup/config:\n{exc}")
+            return
+
+        keys = sorted(
+            [key for key in backup_values if key in target_values and backup_values[key] != target_values[key]],
+            key=str.lower,
+        )
+        if not keys:
+            messagebox.showinfo(APP_NAME, "This backup has no individual values that differ from the current config.")
+            return
+
+        win = tk.Toplevel(self)
+        win.title(f"{APP_NAME} - Restore single setting")
+        win.transient(self)
+        win.geometry("760x310")
+        frame = ttk.Frame(win, padding=14)
+        frame.pack(fill="both", expand=True)
+        frame.columnconfigure(1, weight=1)
+
+        selected_key = tk.StringVar(value=keys[0])
+        current_var = tk.StringVar()
+        backup_var = tk.StringVar()
+        ttk.Label(frame, text=f"Backup: {backup.name}", style="HeroSub.TLabel").grid(row=0, column=0, columnspan=2, sticky="w", pady=(0, 10))
+        ttk.Label(frame, text="Setting key").grid(row=1, column=0, sticky="w", padx=(0, 8))
+        combo = ttk.Combobox(frame, textvariable=selected_key, values=keys, state="readonly")
+        combo.grid(row=1, column=1, sticky="ew")
+        ttk.Label(frame, text="Current value").grid(row=2, column=0, sticky="nw", pady=(10, 0))
+        ttk.Label(frame, textvariable=current_var, wraplength=560, justify="left").grid(row=2, column=1, sticky="w", pady=(10, 0))
+        ttk.Label(frame, text="Backup value").grid(row=3, column=0, sticky="nw", pady=(8, 0))
+        ttk.Label(frame, textvariable=backup_var, wraplength=560, justify="left").grid(row=3, column=1, sticky="w", pady=(8, 0))
+
+        def refresh_values(*_args):
+            key = selected_key.get()
+            current_var.set(str(target_values.get(key, "<missing>")))
+            backup_var.set(str(backup_values.get(key, "<missing>")))
+        combo.bind("<<ComboboxSelected>>", refresh_values)
+        refresh_values()
+
+        buttons = ttk.Frame(frame)
+        buttons.grid(row=4, column=0, columnspan=2, sticky="e", pady=(18, 0))
+        ttk.Button(buttons, text="Cancel", command=win.destroy).pack(side="left")
+
+        def restore_key():
+            key = selected_key.get()
+            old_value = target_values.get(key)
+            new_value = backup_values.get(key)
+            if old_value is None or new_value is None:
+                return
+            if not messagebox.askyesno(
+                APP_NAME,
+                f"Restore only this setting?\n\n{key}\n\n{old_value} -> {new_value}",
+                parent=win,
+            ):
+                return
+            if not self._confirm_discard():
+                return
+            try:
+                require_unchanged(target, config_bytes(target_text, target_enc))
+                self._make_backup_for_path(target, "before_restore")
+                new_text, did = replace_key(target_text, key, new_value)
+                if not did:
+                    raise ValueError("The setting could not be replaced in the target file.")
+                write_text_preserving(target, new_text, target_enc, target_nl, original=target_text)
+            except Exception as exc:
+                messagebox.showerror(APP_NAME, f"Could not restore the setting:\n{exc}", parent=win)
+                return
+            win.destroy()
+            self.load_files(confirmed=True)
+            details = f"{kind}\n{key}\n  {old_value} -> {new_value}"
+            self._log_activity(f"Restored single setting from backup: {key}.", details=details)
+            self.status.set(f"Restored {key} from {backup.name}.")
+
+        ttk.Button(buttons, text="Restore setting", command=restore_key, style="Accent.TButton").pack(side="left", padx=(8, 0))
 
     def _build_hud_tab(self):
         tab = self.create_scrollable_tab("HUD")
@@ -2533,7 +6406,7 @@ class App(tk.Tk):
         ttk.Label(
             box,
             text="Preview",
-            font=("TkDefaultFont", 9, "bold"),
+            font=self._ui_font(9, "bold"),
         ).grid(row=0, column=2, sticky="w", padx=(18, 0))
 
         self.hud_preview = tk.Canvas(
@@ -2769,13 +6642,13 @@ class App(tk.Tk):
             160, 78,
             text=f"{style or 'HUD'} preview unavailable",
             fill="#FFFFFF",
-            font=("Segoe UI", 11, "bold"),
+            font=self._ui_font(11, "bold", family="Segoe UI"),
         )
         c.create_text(
             160, 103,
             text="Screenshot asset not found",
             fill="#AEB5C9",
-            font=("Segoe UI", 9),
+            font=self._ui_font(9, family="Segoe UI"),
         )
 
     def _build_general_tab(self):
@@ -3114,23 +6987,42 @@ class App(tk.Tk):
         )
         random_frame.columnconfigure(2, weight=1)
 
-        ttk.Checkbutton(
+        random_monitor_toggle = ttk.Checkbutton(
             random_frame,
             text="Random preset after each Tower Unite session",
             variable=self.random_text_hat_enabled,
             command=self._toggle_random_text_hat_monitor,
-        ).grid(row=0, column=0, sticky="w")
+        )
+        random_monitor_toggle.grid(row=0, column=0, sticky="w")
+        self.add_tooltip(
+            random_monitor_toggle,
+            "While enabled and AngelTune is open, AngelTune checks whether Tower Unite "
+            "is running. After a detected session ends, it chooses a preset from the pool. "
+            "When disabled, no process polling runs.",
+        )
 
-        ttk.Button(
+        randomize_now_button = ttk.Button(
             random_frame,
             text="Randomize now",
             command=self.randomize_text_hat_now,
-        ).grid(row=0, column=1, padx=(10, 0))
-        ttk.Button(
+        )
+        randomize_now_button.grid(row=0, column=1, padx=(10, 0))
+        self.add_tooltip(
+            randomize_now_button,
+            "Immediately chooses one eligible Text Hat preset and writes it to Game.ini. "
+            "Tower Unite must be closed.",
+        )
+
+        choose_pool_button = ttk.Button(
             random_frame,
             text="Choose pool…",
             command=self.choose_text_hat_random_pool,
-        ).grid(row=0, column=2, padx=(10, 0))
+        )
+        choose_pool_button.grid(row=0, column=2, padx=(10, 0))
+        self.add_tooltip(
+            choose_pool_button,
+            "Choose which saved Text Hat presets are eligible for random selection.",
+        )
 
         ttk.Label(
             random_frame,
@@ -3460,7 +7352,7 @@ class App(tk.Tk):
         ttk.Label(
             emotes,
             text="Known Tower Unite player-emote names:",
-            font=("TkDefaultFont", 9, "bold"),
+            font=self._ui_font(9, "bold"),
         ).grid(row=4, column=0, columnspan=3, sticky="w", pady=(10, 4))
 
         emote_names_frame = ttk.Frame(emotes)
@@ -3611,7 +7503,7 @@ class App(tk.Tk):
         )
         ttk.Label(
             canvas,
-            text="Allowed image hosts remain visible under Info & Profile. The safety level is kept as a raw stored value.",
+            text="Allowed image hosts remain visible under Info. The safety level is kept as a raw stored value.",
             foreground="#666",
             wraplength=760,
             justify="left",
@@ -3768,71 +7660,15 @@ class App(tk.Tk):
             ttk.Label(info, text=key).grid(
                 row=i, column=0, sticky="nw", pady=3, padx=(0, 10)
             )
-            var = tk.StringVar(value="—")
+            var = tk.StringVar(value="-")
             self.profile_labels[key] = var
             ent = ttk.Entry(info, textvariable=var, state="readonly")
             ent.grid(row=i, column=1, sticky="ew", pady=3)
             self.register_search(key, key, ent)
         info.columnconfigure(1, weight=1)
 
-        quest_box = self.section(
-            tab, "Lobby quest progress (read-only)", 2
-        )
-        self.quest_summary = tk.StringVar(
-            value="Load Game.ini to show quest progress."
-        )
-        ttk.Label(
-            quest_box,
-            textvariable=self.quest_summary,
-            font=("TkDefaultFont", 10, "bold"),
-        ).grid(row=0, column=0, sticky="w", pady=(0, 8))
-
-        self.quest_progress_vars = {
-            "characters": tk.StringVar(value="Characters: 0 / 10"),
-            "bones": tk.StringVar(value="Bones: 0 / 10"),
-            "puppy": tk.StringVar(value="Puppy: 0 / 1"),
-        }
-        progress_frame = ttk.Frame(quest_box)
-        progress_frame.grid(row=1, column=0, sticky="ew", pady=(0, 8))
-        for c in range(3):
-            progress_frame.columnconfigure(c, weight=1)
-
-        self.quest_progress_bars = {}
-        for col, (key, maximum) in enumerate([
-            ("characters", HALLOWEEN_CHARACTER_TOTAL),
-            ("bones", HALLOWEEN_BONES_TOTAL),
-            ("puppy", HALLOWEEN_PUPPY_TOTAL),
-        ]):
-            card = ttk.LabelFrame(progress_frame, padding=8)
-            card.grid(row=0, column=col, sticky="ew", padx=(0 if col == 0 else 6, 0))
-            ttk.Label(
-                card,
-                textvariable=self.quest_progress_vars[key],
-                font=("TkDefaultFont", 9, "bold"),
-            ).pack(anchor="w")
-            bar = ttk.Progressbar(
-                card,
-                maximum=maximum,
-                value=0,
-                style="Angel.Horizontal.TProgressbar",
-            )
-            bar.pack(fill="x", pady=(6, 0))
-            self.quest_progress_bars[key] = bar
-
-        self.quest_text = tk.Text(
-            quest_box, height=9, wrap="word"
-        )
-        self.quest_text.grid(row=2, column=0, sticky="ew")
-        self.quest_text.configure(state="disabled")
-        quest_box.columnconfigure(0, weight=1)
-        self.register_search(
-            "Lobby quest progress",
-            "Lobby.QuestProgress",
-            self.quest_text,
-        )
-
         host_box = self.section(
-            tab, "Allowed image hosts (read-only)", 3
+            tab, "Allowed image hosts (read-only)", 2
         )
         self.image_host_count = tk.StringVar(value="0 hosts")
         ttk.Label(
@@ -3858,26 +7694,326 @@ class App(tk.Tk):
             self.image_hosts_list,
         )
 
-        hint = self.section(tab, "Info", 4)
+        hint = self.section(tab, "Seasonal progress", 3)
+        ttk.Label(hint, text="Christmas and Halloween progress are now in Events.",
+                  style="Muted.TLabel").grid(row=0, column=0, sticky="w", padx=(0, 10))
+        ttk.Button(hint, text="Open Events", command=lambda: self._select_tab_by_name("Events")).grid(
+            row=0, column=1, sticky="w")
+
+    def _build_events_tab(self):
+        tab = self.create_scrollable_tab("Events")
+        self.event_panels = {}
+        self.hidden_events = set()
+        self.event_stamp = tk.StringVar(value="Waiting for Game.ini")
+        quest_box = self.section(
+            tab, "Seasonal progress (read-only)", 0
+        )
+        toolbar = ttk.Frame(quest_box)
+        toolbar.grid(row=0, column=0, sticky="ew", pady=(0, 8))
+        toolbar.columnconfigure(0, weight=1)
+        ttk.Label(toolbar, textvariable=self.event_stamp, style="Muted.TLabel").grid(
+            row=0, column=0, sticky="w")
+        ttk.Button(toolbar, text="Refresh events", command=self._read_events_only).grid(row=0, column=1)
+
+        def panel(key, title, row, collapsed=False):
+            header = ttk.Frame(quest_box)
+            header.grid(row=row, column=0, sticky="ew", pady=(2, 4))
+            header.columnconfigure(1, weight=1)
+            ttk.Label(header, text=title, font=self._ui_font(11, "bold")).grid(
+                row=0, column=0, sticky="w", padx=(0, 12))
+            count = tk.StringVar(value="")
+            ttk.Label(header, textvariable=count, style="Muted.TLabel").grid(row=0, column=1, sticky="w")
+            button = ttk.Button(header, text="Hide", width=14,
+                                command=lambda: self._toggle_event_panel(key))
+            button.grid(row=0, column=2, sticky="e")
+            body = ttk.Frame(quest_box, padding=(0, 4, 0, 6))
+            body.grid(row=row + 1, column=0, sticky="ew", pady=(0, 8))
+            self.event_panels[key] = (body, button, count)
+            if collapsed:
+                self._toggle_event_panel(key)
+            return body
+
+        christmas_box = panel("Christmas", "Christmas", 1)
+        christmas_box.columnconfigure(0, weight=1)
+        self.christmas_summary = tk.StringVar(value="Load Game.ini to see Christmas progress.")
+        self.christmas_heading = ttk.Label(
+            christmas_box, textvariable=self.christmas_summary,
+            font=self._ui_font(10, "bold"), wraplength=760, justify="left",
+        )
+        self.christmas_heading.grid(row=0, column=0, sticky="w", pady=(0, 6))
+        self.christmas_total_bar = ttk.Progressbar(
+            christmas_box, maximum=100, style="Angel.Horizontal.TProgressbar"
+        )
+        self.christmas_total_bar.grid(row=1, column=0, sticky="ew", pady=(0, 8))
+        self.christmas_total_bar.grid_remove()
+        cards = ttk.Frame(christmas_box)
+        cards.grid(row=2, column=0, sticky="ew")
+        self.christmas_widgets = []
+        for col, (name, label, target) in enumerate(CHRISTMAS_QUESTS):
+            cards.columnconfigure(col, weight=1, uniform="holiday")
+            frame = ttk.LabelFrame(cards, text=label, padding=8)
+            frame.grid(row=0, column=col, sticky="nsew", padx=(6 if col else 0, 0))
+            value = tk.StringVar(value="—")
+            detail = tk.StringVar(value="Waiting for Game.ini")
+            ttk.Label(frame, textvariable=value, font=self._ui_font(10, "bold")).pack(anchor="w")
+            bar = ttk.Progressbar(frame, maximum=target, style="Angel.Horizontal.TProgressbar")
+            bar.pack(fill="x", pady=(5, 4))
+            ttk.Label(frame, textvariable=detail, style="Muted.TLabel", wraplength=215,
+                      justify="left").pack(anchor="w")
+            self.christmas_widgets.append((value, detail, bar))
+            self.register_search(f"Christmas {label}", "Lobby.QuestProgress", frame)
+        event_browser = panel("Details", "Event Browser", 5, collapsed=True)
+        event_browser.columnconfigure(1, weight=1)
+
+        ttk.Label(event_browser, text="Event").grid(
+            row=0, column=0, sticky="w", padx=(0, 8)
+        )
+        self.event_browser_combo = ttk.Combobox(
+            event_browser,
+            textvariable=self.event_browser_choice,
+            state="readonly",
+            values=["Christmas", "Halloween"],
+        )
+        self.event_browser_combo.grid(row=0, column=1, sticky="ew")
+        self.event_browser_combo.bind(
+            "<<ComboboxSelected>>",
+            lambda _e: self._refresh_event_browser_view(),
+        )
+
+        ttk.Label(
+            event_browser,
+            textvariable=self.event_browser_summary,
+            font=self._ui_font(9, "bold"),
+            wraplength=760,
+            justify="left",
+        ).grid(row=1, column=0, columnspan=2, sticky="w", pady=(7, 4))
+
+        self.event_browser_progress = ttk.Progressbar(
+            event_browser,
+            maximum=100,
+            value=0,
+            style="Angel.Horizontal.TProgressbar",
+        )
+        self.event_browser_progress.grid(
+            row=2, column=0, columnspan=2, sticky="ew", pady=(0, 7)
+        )
+
+        self.event_browser_text = tk.Text(
+            event_browser,
+            height=8, width=1,
+            wrap="word",
+        )
+        self.event_browser_text.grid(
+            row=3, column=0, columnspan=2, sticky="ew"
+        )
+        scroll = ttk.Scrollbar(event_browser, orient="vertical", command=self.event_browser_text.yview)
+        scroll.grid(row=3, column=2, sticky="ns")
+        self.event_browser_text.configure(state="disabled", yscrollcommand=scroll.set)
+        self.register_search("Event Browser - saved quest IDs", "Lobby.QuestProgress",
+                             self.event_browser_text)
+
+        halloween_box = panel("Halloween", "Halloween", 3)
+        halloween_box.columnconfigure(0, weight=1)
+
+        self.quest_summary = tk.StringVar(
+            value="Load Game.ini to show Halloween progress."
+        )
+        ttk.Label(
+            halloween_box,
+            textvariable=self.quest_summary,
+            font=self._ui_font(10, "bold"), wraplength=760, justify="left",
+        ).grid(row=0, column=0, sticky="w", pady=(0, 6))
+
+        ttk.Label(
+            halloween_box,
+            textvariable=self.halloween_completion_var,
+            style="HomeCardValue.TLabel",
+        ).grid(row=1, column=0, sticky="w", pady=(0, 4))
+
+        self.halloween_completion_bar = ttk.Progressbar(
+            halloween_box,
+            maximum=100,
+            value=0,
+            style="Angel.Horizontal.TProgressbar",
+        )
+        self.halloween_completion_bar.grid(
+            row=2, column=0, sticky="ew", pady=(0, 8)
+        )
+
+        self.quest_progress_vars = {
+            "characters": tk.StringVar(value="Characters: 0 / 10"),
+            "bones": tk.StringVar(value="Bones: 0 / 10"),
+            "puppy": tk.StringVar(value="Puppy: 0 / 1"),
+            "lanterns": tk.StringVar(value=f"Jack-o'-lanterns: 0 / {HALLOWEEN_LANTERN_TOTAL}"),
+        }
+        progress_frame = ttk.Frame(halloween_box)
+        progress_frame.grid(row=3, column=0, sticky="ew", pady=(0, 8))
+        for c in range(3):
+            progress_frame.columnconfigure(c, weight=1)
+
+        self.quest_progress_bars = {}
+        for col, (key, maximum) in enumerate([
+            ("characters", HALLOWEEN_CHARACTER_TOTAL),
+            ("bones", HALLOWEEN_BONES_TOTAL),
+            ("puppy", HALLOWEEN_PUPPY_TOTAL),
+            ("lanterns", HALLOWEEN_LANTERN_TOTAL),
+        ]):
+            card = ttk.LabelFrame(progress_frame, padding=8)
+            if key == "lanterns":
+                card.grid(row=1, column=0, columnspan=3, sticky="ew", pady=(6, 0))
+                self.register_search("Halloween Jack-o'-lanterns", "Lobby.QuestProgress", card)
+            else:
+                card.grid(row=0, column=col, sticky="ew", padx=(0 if col == 0 else 6, 0))
+            ttk.Label(
+                card,
+                textvariable=self.quest_progress_vars[key],
+                font=self._ui_font(9, "bold"),
+            ).pack(anchor="w")
+            bar = ttk.Progressbar(
+                card,
+                maximum=maximum,
+                value=0,
+                style="Angel.Horizontal.TProgressbar",
+            )
+            bar.pack(fill="x", pady=(6, 0))
+            self.quest_progress_bars[key] = bar
+
+        details = ttk.Frame(halloween_box)
+        details.grid(row=4, column=0, sticky="ew")
+        details.columnconfigure(0, weight=1)
+        self.quest_text = tk.Text(details, height=4, width=1, wrap="word")
+        self.quest_text.grid(row=0, column=0, sticky="ew")
+        scroll = ttk.Scrollbar(details, orient="vertical", command=self.quest_text.yview)
+        scroll.grid(row=0, column=1, sticky="ns")
+        self.quest_text.configure(state="disabled", yscrollcommand=scroll.set)
+
+        quest_box.columnconfigure(0, weight=1)
+        quest_box.columnconfigure(1, weight=0)
+        self.register_search(
+            "Halloween event progress",
+            "Lobby.QuestProgress",
+            self.quest_text,
+        )
+        self.register_search("Christmas event progress", "Lobby.QuestProgress",
+                             self.christmas_heading)
+
+        hint = self.section(tab, "How progress works", 1)
         ttk.Label(
             hint,
             text=(
-                "Quest and image-host information is read-only here. "
-                "Halloween Character Visit uses the known 10-character set. "
-                "Halloween2020.Bones is counted as 10 total bones and its stored "
-                "ProgressIDs show exactly which bone pickups were already found. "
-                "Halloween2019.Puppy is shown as a 1-item quest and is complete "
-                "when its state is COMPLETED."
+                "Christmas tracks 66 items across 25 snow pal hats, 32 presents and 9 reindeer.\n"
+                "Halloween tracks 152 items across 10 characters, 10 bones, 1 puppy and 131 Jack-o'-lanterns. "
+                "Treasure appears separately in the quest details.\n\n"
+                "Green bars show all items collected. A check mark means the quest is complete in Game.ini. "
+                "Show Details reveals the saved IDs. Refresh events reads only the saved progress and keeps your "
+                "unsaved editor changes. Reload from disk updates all settings."
             ),
             wraplength=760,
             justify="left",
         ).grid(row=0, column=0, sticky="w")
 
 
+    def _build_discovery_tab(self):
+        tab = self.create_scrollable_tab("Discovery")
+
+        mode = self.section(tab, "Developer / discovery mode", 0)
+        developer_toggle = ttk.Checkbutton(
+            mode,
+            text="Enable developer / discovery mode",
+            variable=self.developer_mode,
+            command=self._toggle_developer_mode,
+        )
+        developer_toggle.grid(row=0, column=0, sticky="w")
+        self.add_tooltip(
+            developer_toggle,
+            "Shows config keys AngelTune does not currently recognize. It is read-only and does not edit unknown values.",
+        )
+        ttk.Label(
+            mode,
+            text=(
+                "Discovery mode is intended for finding new or changed Tower Unite config keys. "
+                "Unknown does not mean unsafe or invalid."
+            ),
+            style="Muted.TLabel",
+            wraplength=900,
+            justify="left",
+        ).grid(row=1, column=0, sticky="w", pady=(6, 0))
+
+        compat = self.section(tab, "Config compatibility check", 1)
+        compat.columnconfigure(0, weight=1)
+        ttk.Label(
+            compat,
+            textvariable=self.compatibility_status_var,
+            wraplength=820,
+            justify="left",
+        ).grid(row=0, column=0, sticky="w")
+        ttk.Button(
+            compat,
+            text="Run compatibility check",
+            command=lambda: self.run_compatibility_check(show_dialog=True),
+        ).grid(row=1, column=0, sticky="w", pady=(8, 0))
+
+        unknown = self.section(tab, "Unknown keys explorer (read-only)", 2)
+        unknown.columnconfigure(0, weight=1)
+        ttk.Label(
+            unknown,
+            textvariable=self.discovery_summary_var,
+            style="Muted.TLabel",
+            wraplength=880,
+            justify="left",
+        ).grid(row=0, column=0, columnspan=3, sticky="w", pady=(0, 6))
+
+        self.unknown_keys_tree = ttk.Treeview(
+            unknown,
+            columns=("source", "key", "status"),
+            show="headings",
+            height=16,
+        )
+        self.unknown_keys_tree.heading("source", text="File")
+        self.unknown_keys_tree.heading("key", text="Unknown key")
+        self.unknown_keys_tree.heading("status", text="Discovery")
+        self.unknown_keys_tree.column("source", width=180, anchor="w")
+        self.unknown_keys_tree.column("key", width=600, anchor="w")
+        self.unknown_keys_tree.column("status", width=100, anchor="w")
+        self.unknown_keys_tree.grid(row=1, column=0, columnspan=3, sticky="ew")
+
+        ttk.Button(
+            unknown,
+            text="Refresh",
+            command=self._refresh_unknown_keys_explorer,
+        ).grid(row=2, column=0, sticky="w", pady=(8, 0))
+        ttk.Button(
+            unknown,
+            text="Copy selected key",
+            command=self.copy_selected_unknown_key,
+        ).grid(row=2, column=1, sticky="w", padx=(8, 0), pady=(8, 0))
+        ttk.Button(
+            unknown,
+            text="Mark current set as seen",
+            command=self.mark_unknown_keys_seen,
+        ).grid(row=2, column=2, sticky="w", padx=(8, 0), pady=(8, 0))
+
     def _build_advanced_tab(self):
         tab = self.create_scrollable_tab("Advanced")
 
         editable = self.section(tab, "Additional GameUserSettings (editable)", 0)
+        experimental_badge = ttk.Label(
+            editable,
+            text="EXPERIMENTAL",
+            style="Experimental.TLabel",
+        )
+        experimental_badge.grid(row=0, column=2, sticky="e", padx=(12, 0))
+        self.add_tooltip(
+            experimental_badge,
+            "These settings map to advanced GameUserSettings.ini values. "
+            "Tower Unite may rewrite them, and their behavior can vary between updates.",
+        )
+        ttk.Label(
+            editable,
+            text="These advanced values may be rewritten by Tower Unite.",
+            style="Muted.TLabel",
+        ).grid(row=1, column=2, rowspan=2, sticky="ne", padx=(12, 0))
+
         self.gus_bool_control(
             editable, 0, "Use desired screen height", "bUseDesiredScreenHeight"
         )
@@ -3932,7 +8068,7 @@ class App(tk.Tk):
             ttk.Label(raw_game, text=key).grid(
                 row=i, column=0, sticky="w", padx=(0, 10), pady=3
             )
-            var = tk.StringVar(value="—")
+            var = tk.StringVar(value="-")
             self.advanced_game_labels[key] = var
             ent = ttk.Entry(raw_game, textvariable=var, state="readonly")
             ent.grid(row=i, column=1, sticky="ew", pady=3)
@@ -3962,7 +8098,7 @@ class App(tk.Tk):
             ttk.Label(raw_gus, text=key).grid(
                 row=i, column=0, sticky="w", padx=(0, 10), pady=3
             )
-            var = tk.StringVar(value="—")
+            var = tk.StringVar(value="-")
             self.advanced_gus_labels[key] = var
             ent = ttk.Entry(raw_gus, textvariable=var, state="readonly")
             ent.grid(row=i, column=1, sticky="ew", pady=3)
@@ -3989,12 +8125,153 @@ class App(tk.Tk):
         )
 
     # ------------------------------------------------------------- loading --
+    def _toggle_event_panel(self, key):
+        panel, button, _ = self.event_panels[key]
+        if key in self.hidden_events:
+            panel.grid()
+            self.hidden_events.remove(key)
+            button.configure(text="Hide Details" if key == "Details" else "Hide")
+        else:
+            panel.grid_remove()
+            self.hidden_events.add(key)
+            button.configure(text="Show Details" if key == "Details" else "Show")
+
+    def _reveal_event_target(self, widget):
+        for key in list(self.hidden_events):
+            body = self.event_panels[key][0]
+            if str(widget) == str(body) or str(widget).startswith(str(body) + "."):
+                self._toggle_event_panel(key)
+
+    def _read_events_only(self):
+        path = self.loaded_path
+        if not path or path != Path(self.path.get()).expanduser():
+            self.status.set("Load the selected Game.ini first.")
+            return
+        try:
+            text, _, _ = read_text_preserving(path)
+        except (OSError, UnicodeError) as exc:
+            self.event_stamp.set("Refresh failed · Previous results shown")
+            self.status.set(f"Could not read event progress: {exc}")
+            return
+        self._refresh_events(parse_key_values(text))
+        if text != self.original_text:
+            self.status.set("Event view refreshed. Game.ini changed on disk. Reload before saving.")
+        else:
+            self.status.set("Event progress refreshed from Game.ini.")
+
+    @staticmethod
+    def _event_bar(bar, count, maximum):
+        style = "Complete.Horizontal.TProgressbar" if count == maximum else "Angel.Horizontal.TProgressbar"
+        bar.configure(style=style)
+        bar.configure(value=count)
+
+    def _refresh_christmas_card(self, quests):
+        rows, summary, percent = christmas_progress(quests)
+        self.christmas_summary.set(summary)
+        self._event_bar(self.christmas_total_bar, percent or 0, 100)
+        self.event_panels["Christmas"][2].set(
+            f"{sum(row[4] for row in rows)} / {CHRISTMAS_TARGET}" if percent is not None else "—"
+        )
+        if percent is None:
+            self.christmas_total_bar.grid_remove()
+        else:
+            self.christmas_total_bar.grid()
+        for row, widgets in zip(rows, self.christmas_widgets):
+            label, target, state, count, credit = row
+            value, detail, bar = widgets
+            self._event_bar(bar, min(credit, target), target)
+            if not state:
+                value.set("—")
+                detail.set(f"No saved entry · {target} total")
+            elif count > target:
+                value.set(f"{count} saved IDs")
+                detail.set(f"{state.title()} · Check target")
+            elif state == "COMPLETED":
+                value.set(f"{target} / {target}")
+                detail.set("✓ Completed")
+            else:
+                value.set(f"{count} / {target}")
+                remaining = f"{target - count} left" if count < target else "Target reached"
+                detail.set(f"{state.replace('_', ' ').title()} · {remaining}")
+
+    def _event_name_from_quest(self, quest_name):
+        name = str(quest_name or "").strip()
+        if not name:
+            return "Other"
+        match = re.match(r"([A-Za-z]+)(?:\d{4})?(?:\.|$)", name)
+        if match:
+            raw = match.group(1)
+            if raw.lower() in {"holiday", "christmas", "xmas"}:
+                return "Christmas"
+            return raw[:1].upper() + raw[1:]
+        token = name.split(".", 1)[0]
+        token = re.sub(r"\d+$", "", token) or "Other"
+        return token[:1].upper() + token[1:]
+
+    def _populate_event_browser(self, quests):
+        groups = {}
+        for quest in quests:
+            event_name = self._event_name_from_quest(quest.get("name", ""))
+            groups.setdefault(event_name, []).append(quest)
+
+        # Use the first available group on initial load. Preserve a manual selection on reload.
+        first_load = not self.event_groups
+        names = ["Christmas", "Halloween"]
+        names.extend(sorted(set(groups) - set(names), key=str.casefold))
+        for event in names:
+            groups.setdefault(event, [])
+        self.event_groups = groups
+        self.event_browser_combo["values"] = names
+        if first_load or self.event_browser_choice.get() not in names:
+            self.event_browser_choice.set(next((n for n in names if groups[n]), names[0]))
+        self._refresh_event_browser_view()
+
+    def _refresh_event_browser_view(self):
+        if not hasattr(self, "event_browser_text"):
+            return
+
+        event_name = self.event_browser_choice.get().strip() or "Halloween"
+        quests = self.event_groups.get(event_name, [])
+
+        total = len(quests)
+        completed = sum(q["state"] == "COMPLETED" for q in quests)
+        self.event_browser_summary.set(
+            f"{event_name}  ·  {completed} / {total} saved quests completed"
+            if total else f"{event_name}  ·  No saved quests"
+        )
+        self._event_bar(self.event_browser_progress, 100 * completed / total if total else 0, 100)
+        if total:
+            self.event_browser_progress.grid()
+        else:
+            self.event_browser_progress.grid_remove()
+
+        lines = []
+        for quest in quests:
+            name = quest.get("name", "Unknown")
+            state = quest.get("state", "UNKNOWN")
+            ids = list(quest.get("progress_ids", []))
+            lines.append(f"{name} - {state}")
+            if ids:
+                lines.append(f"Saved IDs ({len(ids)}): " + ", ".join(ids))
+            lines.append("")
+
+        if not lines:
+            lines = [
+                f"No {event_name} quest entries are currently present in Game.ini."
+            ]
+
+        self.event_browser_text.configure(state="normal")
+        self.event_browser_text.delete("1.0", tk.END)
+        self.event_browser_text.insert("1.0", "\n".join(lines).rstrip())
+        self.event_browser_text.yview_moveto(0)
+        self.event_browser_text.configure(state="disabled")
+
     def _refresh_info_views(self):
         for key, var in self.profile_labels.items():
-            var.set(self.values.get(key, "—"))
+            var.set(self.values.get(key, "-"))
 
         for key, var in getattr(self, "advanced_game_labels", {}).items():
-            var.set(self.values.get(key, "—"))
+            var.set(self.values.get(key, "-"))
 
         hosts = parse_allowed_image_hosts(
             self.values.get("Canvas.AllowedImageHosts", "")
@@ -4007,258 +8284,273 @@ class App(tk.Tk):
             f'{"s" if len(hosts) != 1 else ""}'
         )
 
-        quests = parse_quest_progress(
-            self.values.get("Lobby.QuestProgress", "")
+        self._refresh_events(self.values if self.loaded_path else None)
+
+    def _refresh_events(self, values):
+        quests = parse_quest_progress((values or {}).get("Lobby.QuestProgress", ""))
+        self.event_stamp.set(datetime.now().strftime("Last read   %d %b %Y  ·  %H:%M:%S")
+                             if values is not None else "Waiting for Game.ini")
+        self._refresh_christmas_card(quests)
+        halloween = {q["name"]: q for q in quests if self._event_name_from_quest(q["name"]) == "Halloween"}
+        rows = (
+            ("characters", "Characters", "Halloween2020.Character", HALLOWEEN_CHARACTER_TOTAL),
+            ("bones", "Bones", "Halloween2020.Bones", HALLOWEEN_BONES_TOTAL),
+            ("puppy", "Puppy", "Halloween2019.Puppy", HALLOWEEN_PUPPY_TOTAL),
+            ("lanterns", "Jack-o'-lanterns", HALLOWEEN_LANTERN_KEY, HALLOWEEN_LANTERN_TOTAL),
         )
-        character = next(
-            (
-                q
-                for q in quests
-                if q["name"] == "Halloween2020.Character"
-            ),
-            None,
+        total_found = 0
+        total_items = sum(row[3] for row in rows)
+        tracked = set()
+        halloween_lines = []
+        for key, title, name, maximum in rows:
+            quest = halloween.get(name)
+            tracked.add(name)
+            ids = quest["progress_ids"] if quest else []
+            done = bool(quest and quest["state"] == "COMPLETED")
+            count = maximum if done else min(len(ids), maximum)
+            total_found += count
+            self._event_bar(self.quest_progress_bars[key], count, maximum)
+            label = ("✓ " if done else "") + f"{title}: {count} / {maximum}"
+            if not quest:
+                label = f"{title}: —" if key != "lanterns" else f"{title}: —   ·   No saved entry"
+            elif key == "lanterns":
+                label += f"   ·   {maximum - count} left"
+            self.quest_progress_vars[key].set(label)
+            if not quest:
+                continue
+            if key == "characters":
+                found = [HALLOWEEN_PROGRESS_ID_TO_NAME[i] for i in ids if i in HALLOWEEN_PROGRESS_ID_TO_NAME]
+                unknown = len(ids) - len(found)
+                missing = [n for n in HALLOWEEN_CHARACTER_NAMES if n not in found]
+                if unknown == 1 and len(missing) == 1:
+                    found.extend(missing)
+                    missing = []
+                if found:
+                    halloween_lines.append("Found characters: " + ", ".join(found))
+                if missing and not done:
+                    halloween_lines.append(("Unconfirmed: " if unknown else "Missing: ") + ", ".join(missing))
+            if key == "lanterns" or (count == maximum and not done):
+                halloween_lines.append(f"{title} · {quest['state'].replace('_', ' ').title()} · {count} / {maximum}")
+        for name, quest in halloween.items():
+            if name not in tracked:
+                title = "Treasure" if name == "Halloween2020.Treasure" else name.split(".")[-1]
+                mark = "✓ " if quest["state"] == "COMPLETED" else ""
+                halloween_lines.append(f"{mark}{title} · {quest['state'].replace('_', ' ').title()}")
+        if not halloween_lines:
+            halloween_lines.append("No additional Halloween details.")
+        done_count = sum(q["state"] == "COMPLETED" for q in halloween.values())
+        self.quest_summary.set(
+            f"{done_count} / {len(halloween)} saved Halloween quests completed"
+            if halloween else "No saved Halloween quests."
         )
-        bones = next(
-            (
-                q
-                for q in quests
-                if q["name"] == "Halloween2020.Bones"
-            ),
-            None,
+        pct = round(100 * total_found / total_items)
+        has_items = bool(tracked.intersection(halloween))
+        self.halloween_completion_var.set(
+            f"Halloween items: {total_found} / {total_items} ({pct}%)" if has_items else ""
         )
-        puppy = next(
-            (
-                q
-                for q in quests
-                if q["name"] == "Halloween2019.Puppy"
-            ),
-            None,
-        )
-
-        character_details = None
-        summary_parts = []
-        character_found_ui = 0
-        bones_found_ui = 0
-        puppy_found_ui = 0
-
-        if character:
-            ids = list(character["progress_ids"])
-
-            mapped_found = []
-            unknown_ids = []
-            for progress_id in ids:
-                display_name = HALLOWEEN_PROGRESS_ID_TO_NAME.get(progress_id)
-                if display_name:
-                    mapped_found.append((display_name, progress_id))
-                else:
-                    unknown_ids.append(progress_id)
-
-            mapped_names = {display_name for display_name, _pid in mapped_found}
-            missing_names = [
-                display_name
-                for display_name in HALLOWEEN_CHARACTER_NAMES
-                if display_name not in mapped_names
-            ]
-
-            inferred = []
-            if len(unknown_ids) == 1 and len(missing_names) == 1:
-                inferred_name = missing_names[0]
-                inferred.append((inferred_name, unknown_ids[0]))
-                mapped_found.append((inferred_name, unknown_ids[0]))
-                mapped_names.add(inferred_name)
-                missing_names = []
-
-            if character["state"] == "COMPLETED":
-                found_count = HALLOWEEN_CHARACTER_TOTAL
-                missing_names = []
-            else:
-                found_count = min(
-                    len(mapped_found),
-                    HALLOWEEN_CHARACTER_TOTAL,
-                )
-
-            character_found_ui = found_count
-
-            if missing_names:
-                summary_parts.append(
-                    "Halloween characters: "
-                    f"{found_count} / {HALLOWEEN_CHARACTER_TOTAL} found - "
-                    "Missing: " + ", ".join(missing_names)
-                )
-            else:
-                summary_parts.append(
-                    "Halloween characters: "
-                    f"{found_count} / {HALLOWEEN_CHARACTER_TOTAL} found - Complete"
-                )
-
-            inferred_ids = {pid for _name, pid in inferred}
-            character_details = {
-                "state": character["state"],
-                "found": mapped_found,
-                "unknown": [
-                    item for item in unknown_ids if item not in inferred_ids
-                ],
-                "missing": missing_names,
-            }
+        self._event_bar(self.halloween_completion_bar, pct, 100)
+        if has_items:
+            self.halloween_completion_bar.grid()
         else:
-            summary_parts.append(
-                "Halloween character quest not present in this Game.ini."
-            )
+            self.halloween_completion_bar.grid_remove()
+        self.event_panels["Halloween"][2].set(f"{total_found} / {total_items}" if has_items else "—")
+        self.event_panels["Details"][2].set(f"{len(quests)} saved quests")
+        self.event_overview.set("     ·     ".join(
+            f"{name}   {self.event_panels[name][2].get()}" for name in ("Christmas", "Halloween")
+        ) if values is not None else "Load Game.ini to see seasonal progress.")
 
-        if bones:
-            bone_ids = list(bones["progress_ids"])
-            if bones["state"] == "COMPLETED":
-                bones_found = HALLOWEEN_BONES_TOTAL
-            else:
-                bones_found = min(len(bone_ids), HALLOWEEN_BONES_TOTAL)
-
-            bones_found_ui = bones_found
-
-            if bones_found >= HALLOWEEN_BONES_TOTAL:
-                summary_parts.append(
-                    f"Halloween bones: {HALLOWEEN_BONES_TOTAL} / "
-                    f"{HALLOWEEN_BONES_TOTAL} found - Complete"
-                )
-            else:
-                summary_parts.append(
-                    f"Halloween bones: {bones_found} / "
-                    f"{HALLOWEEN_BONES_TOTAL} found"
-                )
-        else:
-            summary_parts.append(
-                "Halloween bones quest not present in this Game.ini."
-            )
-
-        if puppy:
-            puppy_found = (
-                HALLOWEEN_PUPPY_TOTAL
-                if puppy["state"] == "COMPLETED"
-                else 0
-            )
-            puppy_found_ui = puppy_found
-
-            if puppy_found >= HALLOWEEN_PUPPY_TOTAL:
-                summary_parts.append(
-                    "Halloween puppy: 1 / 1 found - Complete"
-                )
-            else:
-                summary_parts.append(
-                    "Halloween puppy: 0 / 1 found"
-                )
-        else:
-            summary_parts.append(
-                "Halloween puppy quest not present in this Game.ini."
-            )
-
-        if hasattr(self, "quest_progress_vars"):
-            self.quest_progress_vars["characters"].set(
-                f"Characters: {character_found_ui} / {HALLOWEEN_CHARACTER_TOTAL}"
-            )
-            self.quest_progress_vars["bones"].set(
-                f"Bones: {bones_found_ui} / {HALLOWEEN_BONES_TOTAL}"
-            )
-            self.quest_progress_vars["puppy"].set(
-                f"Puppy: {puppy_found_ui} / {HALLOWEEN_PUPPY_TOTAL}"
-            )
-            self.quest_progress_bars["characters"].configure(value=character_found_ui)
-            self.quest_progress_bars["bones"].configure(value=bones_found_ui)
-            self.quest_progress_bars["puppy"].configure(value=puppy_found_ui)
-
-        self.quest_summary.set("\n".join(summary_parts))
-
-        lines = []
-        for quest in quests:
-            name = quest["name"]
-            state = quest["state"]
-            ids = quest["progress_ids"]
-            if name == "Halloween2020.Character":
-                lines.append(f"{name} - {state}")
-
-                if character_details:
-                    found_entries = [
-                        f"{display_name} [{progress_id}]"
-                        for display_name, progress_id in character_details["found"]
-                    ]
-                    lines.append(
-                        "Found characters: "
-                        + (", ".join(found_entries) if found_entries else "none")
-                    )
-
-                    if character_details["missing"]:
-                        lines.append(
-                            "Missing character(s): "
-                            + ", ".join(character_details["missing"])
-                        )
-                    else:
-                        lines.append("Missing character(s): none")
-
-                    if character_details["unknown"]:
-                        lines.append(
-                            "Unmapped config ID(s): "
-                            + ", ".join(character_details["unknown"])
-                        )
-
-            elif name == "Halloween2020.Bones":
-                if state == "COMPLETED":
-                    found_bones = HALLOWEEN_BONES_TOTAL
-                else:
-                    found_bones = min(len(ids), HALLOWEEN_BONES_TOTAL)
-
-                lines.append(f"{name} - {state}")
-                lines.append(
-                    f"Bones found: {found_bones} / {HALLOWEEN_BONES_TOTAL}"
-                )
-                lines.append(
-                    "Found bone IDs: "
-                    + (", ".join(ids) if ids else "none")
-                )
-
-            elif name == "Halloween2019.Puppy":
-                puppy_found = (
-                    HALLOWEEN_PUPPY_TOTAL
-                    if state == "COMPLETED"
-                    else 0
-                )
-                lines.append(f"{name} - {state}")
-                lines.append(
-                    f"Puppy found: {puppy_found} / {HALLOWEEN_PUPPY_TOTAL}"
-                )
-
-            elif ids:
-                lines.append(
-                    f"{name} - {state} - Progress IDs: "
-                    + ", ".join(ids)
-                )
-            else:
-                lines.append(f"{name} - {state}")
-
-        if not lines:
-            lines = ["No parsed Lobby.QuestProgress entries found."]
+        self._populate_event_browser(quests)
 
         self.quest_text.configure(state="normal")
         self.quest_text.delete("1.0", tk.END)
-        self.quest_text.insert("1.0", "\n".join(lines))
+        self.quest_text.insert("1.0", "\n".join(halloween_lines))
+        self.quest_text.yview_moveto(0)
         self.quest_text.configure(state="disabled")
 
-    def show_startup_disclaimer(self):
-        messagebox.showwarning(
-            f"{APP_NAME} - Tiny Config Gremlin Warning ♡",
-            "Heya, little config gremlin ♡\n\n"
-            "AngelTune is an unofficial Tower Unite config editor.\n\n"
-            "A few things before you start:\n"
-            "- Game updates may overwrite configuration changes.\n"
-            "- Some unusual settings can behave unexpectedly.\n"
-            "- Modified config values are always used at your own risk.\n\n"
-            "AngelTune creates automatic backups before saving, because losing "
-            "a cute setup would be criminally un-fun. Keeping your own extra "
-            "backup is still a very good idea.\n\n"
-            "I cannot take responsibility for data loss, broken settings, game issues, "
-            "account actions, or bans resulting from modified configuration values.\n\n"
-            "AngelTune is not affiliated with PixelTail Games, Valve, or Steam.\n\n"
-            "Before saving:\n"
-            "Close Tower Unite first - otherwise the game may overwrite your "
-            "changes like a tiny menace. ♡"
+
+    def _startup_dialog_flow(self):
+        self._offer_crash_recovery()
+        self._startup_phase = False
+        if not self.is_dirty:
+            self._clear_recovery_state()
+        first_run = not bool(self.app_settings.get("first_run_welcome_seen", False))
+        if first_run:
+            self.show_first_run_welcome()
+
+        if self.show_startup_warning.get():
+            self.show_startup_disclaimer()
+
+        if not first_run:
+            self.after(150, self._maybe_show_whats_new)
+
+    def show_first_run_welcome(self):
+        win = tk.Toplevel(self)
+        win.title("Welcome to AngelTune ♡")
+        win.transient(self)
+        win.resizable(False, False)
+        win.geometry("640x520")
+
+        frame = ttk.Frame(win, padding=18)
+        frame.pack(fill="both", expand=True)
+        frame.columnconfigure(0, weight=1)
+
+        ttk.Label(
+            frame,
+            text="Welcome to AngelTune ♡",
+            style="Hero.TLabel",
+        ).grid(row=0, column=0, sticky="w")
+
+        ttk.Label(
+            frame,
+            text=self._personality_text(
+                "Your cute little Tower Unite config gremlin is ready. :3",
+                "Tower Unite configuration editor is ready.",
+            ),
+            style="HeroSub.TLabel",
+        ).grid(row=1, column=0, sticky="w", pady=(2, 14))
+
+        if self.personality_enabled.get():
+            welcome_text = (
+                "Before the gremlin starts touching buttons:\n\n"
+                "• AngelTune edits known values in Game.ini and GameUserSettings.ini.\n"
+                "• Automatic backups are created before successful saves.\n"
+                "• Close Tower Unite before saving whenever possible.\n"
+                "• Random Text Hat monitoring is OFF unless you enable it.\n"
+                "• Automatic GitHub update checks are OFF unless you enable them.\n"
+                "• Experimental options are marked clearly.\n\n"
+                "You can always export a privacy-friendly diagnostic report or open "
+                "the GitHub issue page from AngelTune if something behaves weird.\n\n"
+                "Tiny config creature successfully briefed. ♡"
+            )
+        else:
+            welcome_text = (
+                "Before you start:\n\n"
+                "• AngelTune edits known values in Game.ini and GameUserSettings.ini.\n"
+                "• Automatic backups are created before successful saves.\n"
+                "• Close Tower Unite before saving whenever possible.\n"
+                "• Random Text Hat monitoring is OFF unless you enable it.\n"
+                "• Automatic GitHub update checks are OFF unless you enable them.\n"
+                "• Experimental options are marked clearly.\n\n"
+                "You can export a privacy-friendly diagnostic report or open the "
+                "GitHub issue page from AngelTune if you encounter a problem."
+            )
+        ttk.Label(
+            frame,
+            text=welcome_text,
+            wraplength=590,
+            justify="left",
+        ).grid(row=2, column=0, sticky="w")
+
+        def finish():
+            data = dict(self.app_settings)
+            data["first_run_welcome_seen"] = True
+            data["last_seen_version"] = APP_VERSION
+            self.app_settings = data
+            save_app_settings(data)
+            win.destroy()
+
+        ttk.Button(
+            frame,
+            text=self._personality_text(
+                "Got it - unleash the gremlin ♡",
+                "Got it",
+            ),
+            command=finish,
+            style="Accent.TButton",
+        ).grid(row=3, column=0, sticky="e", pady=(18, 0))
+
+        win.protocol("WM_DELETE_WINDOW", finish)
+        win.grab_set()
+        self.wait_window(win)
+
+    def _maybe_show_whats_new(self):
+        last_seen = str(self.app_settings.get("last_seen_version", ""))
+        if last_seen == APP_VERSION:
+            return
+        data = dict(self.app_settings)
+        data["last_seen_version"] = APP_VERSION
+        self.app_settings = data
+        save_app_settings(data)
+        self.show_whats_new()
+
+    def _version_history_text(self):
+        lines = []
+        for version, items in VERSION_HISTORY:
+            lines.append(f"AngelTune v{version}")
+            lines.append("-" * (12 + len(version)))
+            for item in items:
+                lines.append(f"- {item}")
+            lines.append("")
+        return "\n".join(lines).rstrip()
+
+    def show_whats_new(self):
+        current_items = VERSION_HISTORY[0][1] if VERSION_HISTORY else []
+        if self.personality_enabled.get():
+            text = (
+                f"AngelTune v{APP_VERSION} ♡\n\n"
+                "New little gremlin upgrades:\n\n"
+                + "\n".join(f"- {item}" for item in current_items)
+                + "\n\nNothing exploded during the upgrade. Suspiciously good. :3"
+            )
+        else:
+            text = (
+                f"AngelTune v{APP_VERSION}\n\n"
+                "What's new:\n\n"
+                + "\n".join(f"- {item}" for item in current_items)
+            )
+        self._show_text_window(
+            f"What's new in v{APP_VERSION} ♡",
+            text,
+            width=90,
+            height=28,
         )
+
+    def show_version_history(self):
+        self._show_text_window(
+            "Version History ♡",
+            self._version_history_text(),
+            width=94,
+            height=32,
+        )
+
+    def show_startup_disclaimer(self):
+        if self.personality_enabled.get():
+            title = f"{APP_NAME} - Tiny Config Gremlin Warning ♡"
+            text = (
+                "Heya, little config gremlin ♡\n\n"
+                "AngelTune is an unofficial Tower Unite config editor.\n\n"
+                "A few things before you start:\n"
+                "- Game updates may overwrite configuration changes.\n"
+                "- Some unusual settings can behave unexpectedly.\n"
+                "- Modified config values are always used at your own risk.\n\n"
+                "AngelTune creates automatic backups before saving, because losing "
+                "a cute setup would be criminally un-fun. Keeping your own extra "
+                "backup is still a very good idea.\n\n"
+                "I cannot take responsibility for data loss, broken settings, game issues, "
+                "account actions, or bans resulting from modified configuration values.\n\n"
+                "AngelTune is not affiliated with PixelTail Games, Valve, or Steam.\n\n"
+                "Before saving:\n"
+                "Close Tower Unite first - otherwise the game may overwrite your "
+                "changes like a tiny menace. ♡"
+            )
+        else:
+            title = f"{APP_NAME} - Config Warning"
+            text = (
+                "AngelTune is an unofficial Tower Unite configuration editor.\n\n"
+                "Before you start:\n"
+                "- Game updates may overwrite configuration changes.\n"
+                "- Some unusual settings can behave unexpectedly.\n"
+                "- Modified config values are always used at your own risk.\n\n"
+                "AngelTune creates automatic backups before saving. Keeping your "
+                "own additional backup is still recommended.\n\n"
+                "I cannot take responsibility for data loss, broken settings, game issues, "
+                "account actions, or bans resulting from modified configuration values.\n\n"
+                "AngelTune is not affiliated with PixelTail Games, Valve, or Steam.\n\n"
+                "Before saving:\n"
+                "Close Tower Unite first, otherwise the game may overwrite your changes."
+            )
+
+        messagebox.showwarning(title, text)
 
     def _set_window_icon(self):
         try:
@@ -4270,31 +8562,132 @@ class App(tk.Tk):
             pass
 
     # --------------------------------------------------------------- theme --
+    def _current_theme_palette(self):
+        if self.ui_theme != "default":
+            return dict(
+                THEME_PALETTES.get(
+                    self.ui_theme,
+                    THEME_PALETTES["angel"],
+                )
+            )
+
+        style = ttk.Style(self)
+        default_bg = style.lookup("TFrame", "background") or "#F0F0F0"
+        return {
+            "bg": default_bg,
+            "panel": default_bg,
+            "panel2": default_bg,
+            "fg": "#202020",
+            "muted": "#666666",
+            "field": "#FFFFFF",
+            "field_fg": "#202020",
+            "accent": "#0078D7",
+            "accent_hover": "#3399E8",
+            "accent_dark": "#005A9E",
+            "button": default_bg,
+            "button_hover": default_bg,
+            "border": "#777777",
+            "selection": "#0078D7",
+            "selection_fg": "#FFFFFF",
+        }
+
     def toggle_ui_theme(self):
-        self.ui_theme = "angel" if self.ui_theme != "angel" else "default"
+        keys = ["angel", "soft", "dark", "neon", "default"]
+        try:
+            index = keys.index(self.ui_theme)
+        except ValueError:
+            index = 0
+        self.ui_theme = keys[(index + 1) % len(keys)]
+        self._save_tool_settings()
         self.apply_ui_theme()
+
+    def choose_ui_theme(self):
+        win = tk.Toplevel(self)
+        win.title("AngelTune - Theme variants")
+        win.transient(self)
+        win.resizable(False, False)
+
+        frame = ttk.Frame(win, padding=16)
+        frame.pack(fill="both", expand=True)
+
+        ttk.Label(
+            frame,
+            text="Theme variants ♡",
+            style="HeroSub.TLabel",
+            font=self._ui_font(12, "bold"),
+        ).grid(row=0, column=0, columnspan=2, sticky="w")
+
+        ttk.Label(
+            frame,
+            text=self._personality_text(
+                "Pick the flavor of config gremlin you want to look at.",
+                "Choose the interface theme you want to use.",
+            ),
+            style="Muted.TLabel",
+        ).grid(row=1, column=0, columnspan=2, sticky="w", pady=(2, 12))
+
+        selected = tk.StringVar(value=self.ui_theme)
+
+        for row, key in enumerate(
+            ["angel", "soft", "dark", "neon", "default"],
+            start=2,
+        ):
+            ttk.Radiobutton(
+                frame,
+                text=THEME_LABELS[key],
+                value=key,
+                variable=selected,
+            ).grid(row=row, column=0, sticky="w", pady=3)
+
+            ttk.Label(
+                frame,
+                text=THEME_DESCRIPTIONS[key],
+                style="Muted.TLabel",
+            ).grid(row=row, column=1, sticky="w", padx=(14, 0), pady=3)
+
+        buttons = ttk.Frame(frame)
+        buttons.grid(row=8, column=0, columnspan=2, sticky="e", pady=(14, 0))
+
+        def apply_choice():
+            theme = selected.get()
+            if theme not in THEME_LABELS:
+                theme = "angel"
+            self.ui_theme = theme
+            self._save_tool_settings()
+            self.apply_ui_theme()
+            self._log_activity(
+                f"Theme changed to {THEME_LABELS[theme]}."
+            )
+            win.destroy()
+
+        ttk.Button(
+            buttons,
+            text="Cancel",
+            command=win.destroy,
+        ).pack(side="left")
+        ttk.Button(
+            buttons,
+            text="Apply theme",
+            command=apply_choice,
+            style="Accent.TButton",
+        ).pack(side="left", padx=(8, 0))
+
+        self._apply_tk_widget_theme(
+            win,
+            self._current_theme_palette(),
+            self.ui_theme != "default",
+        )
 
     def apply_ui_theme(self):
         style = ttk.Style(self)
 
-        if self.ui_theme == "angel":
-            palette = {
-                "bg": "#21151D",
-                "panel": "#32202A",
-                "panel2": "#422837",
-                "fg": "#FFEAF1",
-                "muted": "#DDAFC0",
-                "field": "#FFF1F5",
-                "field_fg": "#3B1E2A",
-                "accent": "#F07BA7",
-                "accent_hover": "#FF95BC",
-                "accent_dark": "#9D4268",
-                "button": "#6D304C",
-                "button_hover": "#88405F",
-                "border": "#B95D82",
-                "selection": "#F2A1BE",
-                "selection_fg": "#2D1720",
-            }
+        if self.ui_theme != "default":
+            palette = dict(
+                THEME_PALETTES.get(
+                    self.ui_theme,
+                    THEME_PALETTES["angel"],
+                )
+            )
 
             # "clam" reliably accepts custom colors on Windows.
             try:
@@ -4324,9 +8717,181 @@ class App(tk.Tk):
                 font=("TkDefaultFont", 10),
             )
             style.configure(
+                "HomeHero.TFrame",
+                background=palette["panel"],
+                bordercolor=palette["border"],
+                relief="solid",
+            )
+            style.configure(
+                "HomeHero.TLabel",
+                background=palette["panel"],
+                foreground=palette["fg"],
+            )
+            style.configure(
+                "HomeHeroTitle.TLabel",
+                background=palette["panel"],
+                foreground=palette["accent_hover"],
+                font=("TkDefaultFont", 22, "bold"),
+            )
+            style.configure(
+                "HomeHeroSub.TLabel",
+                background=palette["panel"],
+                foreground=palette["fg"],
+                font=("TkDefaultFont", 11, "bold"),
+            )
+            style.configure(
+                "HomeHeroMeta.TLabel",
+                background=palette["panel"],
+                foreground=palette["muted"],
+                font=("TkDefaultFont", 8, "bold"),
+            )
+            style.configure(
+                "HomeTiny.TLabel",
+                background=palette["panel"],
+                foreground=palette["muted"],
+                font=("TkDefaultFont", 9),
+            )
+            style.configure(
+                "HomeStatus.TLabel",
+                background=palette["panel"],
+                foreground=palette["accent_hover"],
+                font=self._ui_font(10, "bold"),
+            )
+            style.configure(
+                "HomeCard.TFrame",
+                background=palette["panel2"],
+                bordercolor=palette["border"],
+                relief="solid",
+            )
+            style.configure(
+                "HomeAction.TFrame",
+                background=palette["panel2"],
+                bordercolor=palette["border"],
+                relief="solid",
+            )
+            style.configure(
+                "HomeCardTitle.TLabel",
+                background=palette["panel2"],
+                foreground=palette["accent_hover"],
+                font=("TkDefaultFont", 8, "bold"),
+            )
+            style.configure(
+                "HomeCardValue.TLabel",
+                background=palette["panel2"],
+                foreground=palette["fg"],
+                font=("TkDefaultFont", 11, "bold"),
+            )
+            style.configure(
+                "HomeCardHint.TLabel",
+                background=palette["panel2"],
+                foreground=palette["muted"],
+                font=("TkDefaultFont", 8),
+            )
+            style.configure(
+                "HomeFooter.TFrame",
+                background=palette["panel"],
+                bordercolor=palette["border"],
+                relief="solid",
+            )
+            style.configure(
+                "HomeFooterTitle.TLabel",
+                background=palette["panel"],
+                foreground=palette["accent_hover"],
+                font=self._ui_font(10, "bold"),
+            )
+            style.configure(
+                "HomeFooterText.TLabel",
+                background=palette["panel"],
+                foreground=palette["muted"],
+            )
+            style.configure(
                 "Muted.TLabel",
                 background=palette["bg"],
                 foreground=palette["muted"],
+            )
+            style.configure(
+                "Experimental.TLabel",
+                background=palette["accent_dark"],
+                foreground=palette["fg"],
+                font=("TkDefaultFont", 8, "bold"),
+                padding=(6, 2),
+            )
+            style.configure(
+                "SearchHighlight.TFrame",
+                background=palette["panel2"],
+                bordercolor=palette["accent_hover"],
+                borderwidth=3,
+                relief="solid",
+            )
+            style.configure(
+                "SearchHighlight.TLabelframe",
+                background=palette["bg"],
+                foreground=palette["fg"],
+                bordercolor=palette["accent_hover"],
+                borderwidth=3,
+                relief="solid",
+            )
+            style.configure(
+                "SearchHighlight.TLabelframe.Label",
+                background=palette["bg"],
+                foreground=palette["accent_hover"],
+                font=self._ui_font(9, "bold"),
+            )
+            style.configure(
+                "SearchHighlight.TCheckbutton",
+                background=palette["selection"],
+                foreground=palette["selection_fg"],
+                bordercolor=palette["accent_hover"],
+                padding=(6, 4),
+            )
+            style.configure(
+                "SearchHighlight.TEntry",
+                fieldbackground=palette["field"],
+                foreground=palette["field_fg"],
+                bordercolor=palette["accent_hover"],
+                borderwidth=3,
+            )
+            style.configure(
+                "SearchHighlight.TCombobox",
+                fieldbackground=palette["field"],
+                foreground=palette["field_fg"],
+                bordercolor=palette["accent_hover"],
+                borderwidth=3,
+            )
+            style.configure(
+                "SearchHighlight.TSpinbox",
+                fieldbackground=palette["field"],
+                foreground=palette["field_fg"],
+                bordercolor=palette["accent_hover"],
+                borderwidth=3,
+            )
+            style.configure(
+                "SearchHighlight.TButton",
+                background=palette["accent"],
+                foreground=palette["selection_fg"],
+                bordercolor=palette["accent_hover"],
+                borderwidth=3,
+                padding=(7, 4),
+            )
+            style.configure(
+                "SearchHighlight.TLabel",
+                background=palette["selection"],
+                foreground=palette["selection_fg"],
+                padding=(5, 3),
+            )
+            style.configure(
+                "SearchHighlight.Horizontal.TScale",
+                background=palette["selection"],
+                troughcolor=palette["panel2"],
+                bordercolor=palette["accent_hover"],
+            )
+            style.configure(
+                "SearchHighlight.Treeview",
+                background=palette["field"],
+                fieldbackground=palette["field"],
+                foreground=palette["field_fg"],
+                bordercolor=palette["accent_hover"],
+                borderwidth=3,
             )
             style.configure(
                 "Accent.TButton",
@@ -4497,7 +9062,7 @@ class App(tk.Tk):
                 self._apply_tk_widget_theme(widget, palette, angel=True)
 
             if hasattr(self, "theme_button"):
-                self.theme_button.configure(text="🎨 Default")
+                self.theme_button.configure(text=f"🎨 {THEME_LABELS.get(self.ui_theme, 'Angel')}")
 
         else:
             # Return to the user's normal platform ttk theme.
@@ -4530,6 +9095,83 @@ class App(tk.Tk):
             style.configure("Hero.TLabel", font=("TkDefaultFont", 20, "bold"))
             style.configure("HeroSub.TLabel", foreground="#666666")
             style.configure("Muted.TLabel", foreground="#666666")
+            style.configure(
+                "Experimental.TLabel",
+                foreground="#9D4268",
+                font=("TkDefaultFont", 8, "bold"),
+                padding=(6, 2),
+            )
+            style.configure(
+                "SearchHighlight.TFrame",
+                borderwidth=3,
+                relief="solid",
+            )
+            style.configure(
+                "SearchHighlight.TLabelframe",
+                borderwidth=3,
+                relief="solid",
+            )
+            style.configure(
+                "SearchHighlight.TLabelframe.Label",
+                foreground="#005A9E",
+                font=self._ui_font(9, "bold"),
+            )
+            style.configure(
+                "SearchHighlight.TCheckbutton",
+                background="#CCE8FF",
+                foreground="#202020",
+                padding=(6, 4),
+            )
+            style.configure(
+                "SearchHighlight.TEntry",
+                fieldbackground="#FFFFFF",
+                foreground="#202020",
+            )
+            style.configure(
+                "SearchHighlight.TCombobox",
+                fieldbackground="#FFFFFF",
+                foreground="#202020",
+            )
+            style.configure(
+                "SearchHighlight.TSpinbox",
+                fieldbackground="#FFFFFF",
+                foreground="#202020",
+            )
+            style.configure(
+                "SearchHighlight.TButton",
+                padding=(7, 4),
+            )
+            style.configure(
+                "SearchHighlight.TLabel",
+                background="#CCE8FF",
+                foreground="#202020",
+                padding=(5, 3),
+            )
+            style.configure(
+                "SearchHighlight.Horizontal.TScale",
+                background="#CCE8FF",
+            )
+            style.configure(
+                "SearchHighlight.Treeview",
+                background="#FFFFFF",
+                fieldbackground="#FFFFFF",
+                foreground="#202020",
+            )
+            style.configure("HomeHero.TFrame", relief="solid", borderwidth=1)
+            style.configure("HomeHero.TLabel")
+            style.configure("HomeHeroTitle.TLabel", font=("TkDefaultFont", 22, "bold"))
+            style.configure("HomeHeroSub.TLabel", font=("TkDefaultFont", 11, "bold"))
+            style.configure("HomeHeroMeta.TLabel", foreground="#666666", font=("TkDefaultFont", 8, "bold"))
+            style.configure("HomeTiny.TLabel", foreground="#666666", font=("TkDefaultFont", 9))
+            style.configure("HomeStatus.TLabel", font=("TkDefaultFont", 10, "bold"))
+            style.configure("HomeCard.TFrame", relief="solid", borderwidth=1)
+            style.configure("HomeAction.TFrame", relief="solid", borderwidth=1)
+            style.configure("HomeCardTitle.TLabel", foreground="#666666", font=("TkDefaultFont", 8, "bold"))
+            style.configure("HomeCardValue.TLabel", font=("TkDefaultFont", 11, "bold"))
+            style.configure("HomeCardHint.TLabel", foreground="#666666", font=("TkDefaultFont", 8))
+            style.configure("HomeFooter.TFrame", relief="solid", borderwidth=1)
+            style.configure("HomeFooterTitle.TLabel", font=("TkDefaultFont", 10, "bold"))
+            style.configure("HomeFooterText.TLabel", foreground="#666666")
             style.configure("Accent.TButton", padding=(9, 5))
             style.configure(
                 "Angel.Horizontal.TProgressbar",
@@ -4547,7 +9189,13 @@ class App(tk.Tk):
                 self._apply_tk_widget_theme(widget, default_palette, angel=False)
 
             if hasattr(self, "theme_button"):
-                self.theme_button.configure(text="🎨 Angel")
+                self.theme_button.configure(text=f"🎨 {THEME_LABELS.get(self.ui_theme, 'Default')}")
+
+        style.configure("Complete.Horizontal.TProgressbar", background="#26B879",
+                        lightcolor="#43CF90", darkcolor="#139660",
+                        troughcolor=style.lookup("Angel.Horizontal.TProgressbar", "troughcolor"))
+        self._apply_ui_scale_style_overrides(style)
+        self._apply_compact_styles(style)
 
         # Redraw color swatches after general Canvas styling.
         for row in self.color_rows.values():
@@ -4616,12 +9264,10 @@ class App(tk.Tk):
                 ("All files", "*.*"),
             ],
         )
-        if p:
+        if p and self._confirm_discard():
             self.path.set(p)
-            sibling = Path(p).parent / "GameUserSettings.ini"
-            if sibling.exists():
-                self.user_settings_path.set(str(sibling))
-            self.load_files()
+            self.user_settings_path.set(str(Path(p).parent / "GameUserSettings.ini"))
+            self.load_files(confirmed=True)
 
     def browse_user_settings(self):
         p = filedialog.askopenfilename(
@@ -4632,14 +9278,99 @@ class App(tk.Tk):
                 ("All files", "*.*"),
             ],
         )
-        if p:
+        if p and self._confirm_discard():
             self.user_settings_path.set(p)
-            sibling = Path(p).parent / "Game.ini"
-            if sibling.exists():
-                self.path.set(str(sibling))
-            self.load_files()
+            self.path.set(str(Path(p).parent / "Game.ini"))
+            self.load_files(confirmed=True)
 
-    def load_files(self):
+    def _remember_config_paths(self):
+        data = dict(self.app_settings)
+        data["game_ini_path"] = self.path.get().strip()
+        data["game_user_settings_ini_path"] = self.user_settings_path.get().strip()
+        self.app_settings = data
+        save_app_settings(data)
+
+    def auto_detect_configs(self):
+        game, gus = detect_tower_config_paths()
+        if not game.exists() and not gus.exists():
+            messagebox.showerror(
+                APP_NAME,
+                "Could not find Tower Unite config files automatically.\n\n"
+                "Use Browse to select your current Game.ini.",
+            )
+            return
+        if self._confirm_discard():
+            self.path.set(str(game))
+            self.user_settings_path.set(str(gus))
+            self.load_files(confirmed=True)
+
+    def _reset_game_editor_for_disk_load(self):
+        # A reload must not keep an old UI value if a key disappeared from disk.
+        self.hud_style.set("Default")
+        self._update_hud_preview()
+
+        for row in self.color_rows.values():
+            row.load_as_game_default()
+
+        for var in self.vars.values():
+            if isinstance(var, tk.BooleanVar):
+                var.set(False)
+            else:
+                var.set("")
+
+        for key, var in self.volume_vars.items():
+            var.set(100.0)
+            if key in self.volume_value_labels:
+                self.volume_value_labels[key].set("100%")
+
+        for var in self.region_vars.values():
+            var.set(False)
+
+    def _reset_gus_editor_for_disk_load(self):
+        for var in self.gus_vars.values():
+            if isinstance(var, tk.BooleanVar):
+                var.set(False)
+            else:
+                var.set("")
+        self.resolution_preset.set("")
+        self.display_mode.set("")
+
+        for var in getattr(self, "gus_info_labels", {}).values():
+            var.set("-")
+        for var in getattr(self, "advanced_gus_labels", {}).values():
+            var.set("-")
+
+    def _update_config_source_status(self):
+        parts = []
+        if self.loaded_path:
+            parts.append(
+                f"Game.ini: {self.loaded_path} "
+                f"(modified {file_modified_text(self.loaded_path)}, "
+                f"encoding {self.encoding}, {len(self.values)} keys)"
+            )
+        if self.loaded_user_settings_path:
+            parts.append(
+                "GameUserSettings.ini: "
+                f"{self.loaded_user_settings_path} "
+                f"(modified {file_modified_text(self.loaded_user_settings_path)}, "
+                f"encoding {self.user_settings_encoding}, "
+                f"{len(self.user_settings_values)} keys)"
+            )
+        self.config_source_status.set(
+            " | ".join(parts) if parts else "Config source: not loaded"
+        )
+
+    def _confirm_discard(self):
+        return not self.is_dirty or messagebox.askyesno(
+            APP_NAME, "Reloading will discard your unsaved edits. Continue?",
+            icon="warning", default="no", parent=self,
+        )
+
+    def load_files(self, *, confirmed=False):
+        if not confirmed and not self._confirm_discard():
+            return False
+        # Auto-detection runs at startup or on explicit request. A missing manual
+        # selection must never silently switch the user to another installation.
         old_suppress = self._suppress_dirty
         self._suppress_dirty = True
         try:
@@ -4649,9 +9380,31 @@ class App(tk.Tk):
             self.refresh_text_hat_preset_list()
         finally:
             self._suppress_dirty = old_suppress
+
+        if self.loaded_path or self.loaded_user_settings_path:
+            self._remember_config_paths()
+
+        self._update_config_source_status()
         self._set_clean_baseline()
+        self._remember_loaded_mtimes()
         self.refresh_backup_history()
         self.update_dashboard()
+        self.run_compatibility_check(show_dialog=False)
+        self._refresh_unknown_keys_explorer()
+        if not self._startup_phase:
+            self._clear_recovery_state()
+        loaded_names = []
+        if self.loaded_path:
+            loaded_names.append("Game.ini")
+        if self.loaded_user_settings_path:
+            loaded_names.append("GameUserSettings.ini")
+        if loaded_names:
+            self._log_activity("Reloaded " + " + ".join(loaded_names) + " from disk.")
+            self._gremlin_say("Configs loaded. Nothing exploded. ♡")
+        if not self.loaded_path or not self.loaded_user_settings_path:
+            self.status.set("Loaded only " + loaded_names[0] + ". Check the other file path."
+                            if loaded_names else "No config loaded. Check both file paths.")
+        return bool(loaded_names)
 
     def open_folder(self):
         p = Path(self.path.get()).expanduser()
@@ -4672,17 +9425,23 @@ class App(tk.Tk):
             messagebox.showerror(APP_NAME, str(e))
 
     def load_file(self):
-        p = Path(self.path.get()).expanduser()
-        if not p.exists():
-            self.status.set("Game.ini not found.")
-            return
+        self.loaded_path = None
+        self.original_text = ""
+        self.encoding, self.newline = "utf-8", "\r\n"
+        self.values = {}
+        self._reset_game_editor_for_disk_load()
         try:
+            p = Path(self.path.get()).expanduser()
+            if not p.is_file():
+                raise FileNotFoundError("Game.ini not found.")
             text, enc, nl = read_text_preserving(p)
             values = parse_key_values(text)
-        except Exception as e:
-            messagebox.showerror(
-                APP_NAME, f"Could not read file:\n{e}"
-            )
+        except Exception as exc:
+            self._refresh_info_views()
+            self._refresh_emote_id_reference()
+            self.status.set("Game.ini not loaded.")
+            if not isinstance(exc, FileNotFoundError):
+                messagebox.showerror(APP_NAME, f"Could not read Game.ini:\n{exc}")
             return
 
         self.loaded_path = p
@@ -4695,7 +9454,7 @@ class App(tk.Tk):
         self.hud_style.set(
             HUD_STYLES_REV.get(
                 hud_raw,
-                f"Unknown ({hud_raw})" if hud_raw else "Cute",
+                f"Unknown ({hud_raw})" if hud_raw else "Default",
             )
         )
         self._update_hud_preview()
@@ -4736,23 +9495,35 @@ class App(tk.Tk):
 
         self._refresh_info_views()
         self._refresh_emote_id_reference()
+        known_game_keys = (
+            set(self.vars)
+            | set(self.volume_vars)
+            | set(self.color_rows)
+            | {"HUD.Mode", "Chat.RegionFilters"}
+        )
+        matched = len(set(values) & known_game_keys)
         self.status.set(
-            f"Loaded {p.name} — {len(values)} settings found."
+            f"Reloaded from disk: {p.name} - {len(values)} keys, "
+            f"{matched} AngelTune keys matched ({enc})."
         )
 
 
     def load_user_settings(self):
-        p = Path(self.user_settings_path.get()).expanduser()
-        if not p.exists():
-            self.loaded_user_settings_path = None
-            self.status.set("Game.ini loaded; GameUserSettings.ini was not found.")
-            return
-
+        self.loaded_user_settings_path = None
+        self.user_settings_original_text = ""
+        self.user_settings_encoding, self.user_settings_newline = "utf-8", "\r\n"
+        self.user_settings_values = {}
+        self._reset_gus_editor_for_disk_load()
         try:
+            p = Path(self.user_settings_path.get()).expanduser()
+            if not p.is_file():
+                raise FileNotFoundError("GameUserSettings.ini not found.")
             text, enc, nl = read_text_preserving(p)
             values = parse_key_values(text)
-        except Exception as e:
-            messagebox.showerror(APP_NAME, f"Could not read GameUserSettings.ini:\n{e}")
+        except Exception as exc:
+            self.status.set("GameUserSettings.ini not loaded.")
+            if not isinstance(exc, FileNotFoundError):
+                messagebox.showerror(APP_NAME, f"Could not read GameUserSettings.ini:\n{exc}")
             return
 
         self.loaded_user_settings_path = p
@@ -4779,15 +9550,24 @@ class App(tk.Tk):
         self.display_mode.set(DISPLAY_MODE_VALUES.get(mode_raw, f"Raw value {mode_raw}"))
 
         for key, var in getattr(self, "gus_info_labels", {}).items():
-            var.set(values.get(key, "—"))
+            var.set(values.get(key, "-"))
 
         for key, var in getattr(self, "advanced_gus_labels", {}).items():
-            var.set(values.get(key, "—"))
+            var.set(values.get(key, "-"))
 
         game_name = self.loaded_path.name if self.loaded_path else "Game.ini"
+        known_game_keys = (
+            set(self.vars)
+            | set(self.volume_vars)
+            | set(self.color_rows)
+            | {"HUD.Mode", "Chat.RegionFilters"}
+        )
+        game_matches = len(set(self.values) & known_game_keys)
+        gus_matches = len(set(values) & set(self.gus_vars))
         self.status.set(
-            f"Loaded {game_name} and {p.name} — "
-            f"{len(self.values)} + {len(values)} settings found."
+            f"Reloaded from disk: {game_name} + {p.name} - "
+            f"{game_matches} Game.ini + {gus_matches} GameUserSettings.ini "
+            f"AngelTune keys matched."
         )
 
     # --------------------------------------------------------------- saving --
@@ -4817,6 +9597,8 @@ class App(tk.Tk):
             changes[key] = f"{pct / 100.0:.6f}"
 
         for key, var in self.vars.items():
+            if key not in self.values:
+                continue
             if isinstance(var, tk.BooleanVar):
                 changes[key] = "True" if var.get() else "False"
                 continue
@@ -4874,6 +9656,8 @@ class App(tk.Tk):
 
         # Resolution / monitor / scalar values.
         for key, var in self.gus_vars.items():
+            if key not in self.user_settings_values:
+                continue
             if isinstance(var, tk.BooleanVar):
                 changes[key] = "True" if var.get() else "False"
                 continue
@@ -5018,13 +9802,11 @@ class App(tk.Tk):
         ttk.Button(frame, text="Select all", command=select_all).grid(row=2, column=0, sticky="w", pady=(10, 0))
         ttk.Button(frame, text="Use selection", command=save_pool).grid(row=2, column=1, padx=(8, 0), pady=(10, 0))
         ttk.Button(frame, text="Cancel", command=win.destroy).grid(row=2, column=2, padx=(8, 0), pady=(10, 0))
-        self._apply_tk_widget_theme(win, {
-            "bg": "#21151D" if self.ui_theme == "angel" else "#F0F0F0",
-            "field": "#FFF1F5" if self.ui_theme == "angel" else "#FFFFFF",
-            "field_fg": "#3B1E2A" if self.ui_theme == "angel" else "#202020",
-            "selection": "#F2A1BE" if self.ui_theme == "angel" else "#0078D7",
-            "selection_fg": "#2D1720" if self.ui_theme == "angel" else "#FFFFFF",
-        }, self.ui_theme == "angel")
+        self._apply_tk_widget_theme(
+            win,
+            self._current_theme_palette(),
+            self.ui_theme != "default",
+        )
 
     def _toggle_random_text_hat_monitor(self):
         if self.random_text_hat_enabled.get():
@@ -5178,16 +9960,23 @@ class App(tk.Tk):
             )
             return
 
+        if not self._confirm_discard():
+            return
         result = self._apply_random_text_hat_preset()
         if result:
             name = result
             self.status.set(
                 f'Random Text Hat preset "{name}" applied to Game.ini.'
             )
+            self._log_activity(f'Random Text Hat applied preset "{name}".')
+            self._gremlin_say("Text Hat randomized. Fashion crime successfully randomized. ♡")
         else:
             self.status.set("No eligible Text Hat preset could be randomized.")
 
     def _randomize_text_hat_after_session(self):
+        if self.is_dirty:
+            self.random_text_hat_status.set("Skipped this session to keep your unsaved edits.")
+            return
         # Never write while the game is still running.
         if is_tower_running():
             self.random_text_hat_status.set(
@@ -5284,7 +10073,7 @@ class App(tk.Tk):
         try:
             self._ensure_original_backup(p)
             self._make_backup_for_path(p, "random_text_hat")
-            write_text_preserving(p, updated, enc, nl)
+            write_text_preserving(p, updated, enc, nl, original=text)
         except Exception as e:
             self.status.set(
                 f"Random Text Hat could not save Game.ini: {e}"
@@ -5295,7 +10084,7 @@ class App(tk.Tk):
         self.text_hat_preset_var.set(display_name)
 
         # Refresh AngelTune from the just-written file and make that the new baseline.
-        self.load_files()
+        self.load_files(confirmed=True)
         self.text_hat_preset_var.set(display_name)
         self.update_dashboard()
         return display_name
@@ -5308,8 +10097,16 @@ class App(tk.Tk):
             )
             if not leave:
                 return
+        self._closing = True
+        if self._external_watch_job is not None:
+            try:
+                self.after_cancel(self._external_watch_job)
+            except Exception:
+                pass
+            self._external_watch_job = None
         self.random_text_hat_enabled.set(False)
         self._stop_random_text_hat_monitor()
+        self._clear_recovery_state()
         self._save_tool_settings()
         self.destroy()
 
@@ -5428,6 +10225,8 @@ class App(tk.Tk):
                 pass
 
         self.status.set(f'Text Hat preset "{name}" saved.')
+        self._log_activity(f'Text Hat preset "{name}" saved.')
+        self._gremlin_say("Text Hat preset saved. Tiny hat, serious business. ♡")
 
     def apply_text_hat_preset(self):
         name = self.text_hat_preset_var.get().strip()
@@ -5681,6 +10480,8 @@ class App(tk.Tk):
                 pass
 
         self.status.set(f'Preset "{name}" saved.')
+        self._log_activity(f'Preset "{name}" saved.')
+        self._gremlin_say("Preset saved. Hoarding configurations responsibly. :3")
         messagebox.showinfo(
             APP_NAME,
             f'Preset "{name}" saved.\\n\\n'
@@ -5702,7 +10503,6 @@ class App(tk.Tk):
     def apply_selected_preset(self):
         name = self.preset_var.get().strip()
         path = self.preset_paths.get(name)
-
         if not path:
             if name:
                 self.refresh_preset_list()
@@ -5710,84 +10510,37 @@ class App(tk.Tk):
             if not path:
                 self.status.set("No preset selected.")
                 return
-
         try:
             data = json.loads(path.read_text(encoding="utf-8"))
         except Exception as e:
-            messagebox.showerror(APP_NAME, f"Could not read preset:\\n{e}")
+            messagebox.showerror(APP_NAME, f"Could not read preset:\n{e}")
             return
-
         if not isinstance(data, dict):
             messagebox.showerror(APP_NAME, "The selected preset is invalid.")
             return
 
-        style = data.get("hud_style")
-        if style in HUD_STYLES:
-            self.hud_style.set(style)
-            self._update_hud_preview()
-
-        display_mode = data.get("display_mode")
-        if isinstance(display_mode, str) and display_mode:
-            self.display_mode.set(display_mode)
-
-        resolution_preset = data.get("resolution_preset")
-        if isinstance(resolution_preset, str) and resolution_preset:
-            self.resolution_preset.set(resolution_preset)
-
-        for key, value in data.get("game_vars", {}).items():
-            var = self.vars.get(key)
-            if var is not None:
-                self._set_tk_var_from_preset(var, value)
-
-        for key, value in data.get("game_user_settings_vars", {}).items():
-            var = self.gus_vars.get(key)
-            if var is not None:
-                self._set_tk_var_from_preset(var, value)
-
-        for key, value in data.get("volumes_percent", {}).items():
-            var = self.volume_vars.get(key)
-            if var is None:
-                continue
-            try:
-                pct = max(0.0, min(100.0, float(value)))
-                var.set(pct)
-                if key in self.volume_value_labels:
-                    if abs(pct - round(pct)) < 0.0001:
-                        shown = f"{int(round(pct))}%"
-                    else:
-                        shown = f"{pct:.1f}%"
-                    self.volume_value_labels[key].set(shown)
-            except Exception:
-                pass
-
-        for key, value in data.get("region_filters", {}).items():
-            var = self.region_vars.get(key)
-            if var is not None:
-                var.set(bool(value))
-
-        for key, value in data.get("colors", {}).items():
-            row = self.color_rows.get(key)
-            if row is None:
-                continue
-            if value is None:
-                row.load_as_game_default()
-            elif isinstance(value, str):
-                row.load(value)
-
-        # Keep dependent UI elements synced.
+        shown_name = str(data.get("name", name))
+        before = self._capture_editor_snapshot()
+        old_suppress = self._suppress_dirty
+        self._suppress_dirty = True
         try:
-            x = str(self.gus_vars["ResolutionSizeX"].get()).strip()
-            y = str(self.gus_vars["ResolutionSizeY"].get()).strip()
-            if x and y:
-                self.resolution_preset.set(f"{x} x {y}")
-        except Exception:
-            pass
+            self._apply_full_preset_payload(data, mark_dirty=False)
+            after = self._capture_editor_snapshot()
+            self._restore_editor_snapshot(before)
+        finally:
+            self._suppress_dirty = old_suppress
 
-        self._mark_dirty()
+        rows = self._snapshot_change_rows_between(before, after)
+        if not self._confirm_preset_preview(shown_name, rows):
+            self.status.set(f'Preset "{shown_name}" preview cancelled.')
+            return
+
+        self._apply_full_preset_payload(data, mark_dirty=True)
         self.status.set(
-            f'Preset "{data.get("name", name)}" loaded into the editor. '
-            "Click Save changes to write it to the INI files."
+            f'Preset "{shown_name}" loaded into the editor. Click Save changes to write it to the INI files.'
         )
+        self._log_activity(f'Preset "{shown_name}" applied to the editor ({len(rows)} change(s)).')
+        self._gremlin_say("Preset applied. Config makeover pending save. ♡")
 
     def delete_selected_preset(self):
         name = self.preset_var.get().strip()
@@ -6051,11 +10804,31 @@ class App(tk.Tk):
     def _make_backup_for_path(self, path: Path, kind="manual"):
         if not path or not path.exists():
             raise FileNotFoundError("Config file does not exist.")
-        ts = datetime.now().strftime("%Y%m%d_%H%M%S")
+        ts = datetime.now().strftime("%Y%m%d_%H%M%S_%f")
         backup_dir = self._backup_dir_for_path(path)
-        backup = backup_dir / (path.name + f".angeltune.{kind}.{ts}.bak")
-        shutil.copy2(path, backup)
-        return backup
+        # mkstemp uses exclusive creation, including for simultaneous backups.
+        backup = None
+        try:
+            with path.open("rb") as source, tempfile.NamedTemporaryFile(
+                dir=backup_dir, prefix=f"{path.name}.angeltune.{kind}.{ts}.",
+                suffix=".bak", delete=False
+            ) as handle:
+                backup = Path(handle.name)
+                shutil.copyfileobj(source, handle)
+                handle.flush()
+                os.fsync(handle.fileno())
+            return backup
+        except Exception:
+            if backup is not None:
+                backup.unlink(missing_ok=True)
+            raise
+
+    def _restore_config_bytes(self, backup, target):
+        data = backup.read_bytes()
+        expected = target.read_bytes() if target.exists() else None
+        if expected is not None:
+            self._make_backup_for_path(target, "before_restore")
+        atomic_config_write(target, data, expected=expected)
 
     def open_backup_folder(self):
         source = self.loaded_path or self.loaded_user_settings_path
@@ -6108,10 +10881,27 @@ class App(tk.Tk):
         self.status.set("Manual backup created for: " + ", ".join(p.name for p in paths))
         self.refresh_backup_history()
         self.update_dashboard()
+        self._log_activity(
+            "Manual backup created for " + ", ".join(p.name for p in paths) + "."
+        )
+        self._gremlin_say("Backup created. Responsible behavior detected. Weird. ♡")
         messagebox.showinfo(
             APP_NAME,
             "Backup created successfully:\n\n" + "\n".join(b.name for b in backups)
         )
+
+    def _check_save_targets(self, game_keys, gus_keys):
+        targets = [
+            (game_keys, self.loaded_path, self.path, self.original_text, self.encoding, "Game.ini"),
+            (gus_keys, self.loaded_user_settings_path, self.user_settings_path,
+             self.user_settings_original_text, self.user_settings_encoding, "GameUserSettings.ini"),
+        ]
+        for keys, path, selected, text, enc, name in targets:
+            if not keys:
+                continue
+            if not path or path.resolve() != Path(selected.get()).expanduser().resolve():
+                raise ValueError(f"Reload {name} before saving changes to this path.")
+            require_unchanged(path, config_bytes(text, enc))
 
     def save_changes(self):
         if not self.loaded_path and not self.loaded_user_settings_path:
@@ -6139,6 +10929,15 @@ class App(tk.Tk):
         summaries = []
         backups = []
         changed_game_keys, changed_gus_keys = self._changed_editor_keys()
+        pending_rows, _pending_error = self._collect_change_rows()
+
+        # Check both pending targets before changing either file. A second byte
+        # comparison happens after staging each write, immediately before replace.
+        try:
+            self._check_save_targets(changed_game_keys, changed_gus_keys)
+        except (OSError, ValueError, RuntimeError) as exc:
+            messagebox.showwarning(APP_NAME, f"Save stopped. Your edits are still in the editor.\n\n{exc}")
+            return
 
         # ---- Game.ini ----
         if self.loaded_path:
@@ -6168,7 +10967,9 @@ class App(tk.Tk):
                 try:
                     self._ensure_original_backup(p)
                     auto_backup = self._make_backup_for_path(p, "auto")
-                    write_text_preserving(p, text, self.encoding, self.newline)
+                    text = write_text_preserving(
+                        p, text, self.encoding, self.newline, original=self.original_text
+                    )
                 except Exception as e:
                     messagebox.showerror(APP_NAME, f"Could not save Game.ini:\n{e}")
                     return
@@ -6203,22 +11004,21 @@ class App(tk.Tk):
                 try:
                     self._ensure_original_backup(p)
                     auto_backup = self._make_backup_for_path(p, "auto")
-                    write_text_preserving(
-                        p,
-                        text,
-                        self.user_settings_encoding,
-                        self.user_settings_newline,
+                    text = write_text_preserving(
+                        p, text, self.user_settings_encoding, self.user_settings_newline,
+                        original=self.user_settings_original_text,
                     )
                 except Exception as e:
-                    messagebox.showerror(APP_NAME, f"Could not save GameUserSettings.ini:\n{e}")
+                    prior = "Game.ini was saved. " if summaries else ""
+                    messagebox.showerror(APP_NAME, prior + f"Could not save GameUserSettings.ini:\n{e}")
                     return
                 backups.append(auto_backup.name)
                 self.user_settings_original_text = text
                 self.user_settings_values = parse_key_values(text)
                 for key, var in getattr(self, "gus_info_labels", {}).items():
-                    var.set(self.user_settings_values.get(key, "—"))
+                    var.set(self.user_settings_values.get(key, "-"))
                 for key, var in getattr(self, "advanced_gus_labels", {}).items():
-                    var.set(self.user_settings_values.get(key, "—"))
+                    var.set(self.user_settings_values.get(key, "-"))
                 summaries.append(f"GameUserSettings.ini: {changed_count} change(s)")
                 if missing:
                     summaries.append(f"GameUserSettings.ini skipped {len(missing)} absent key(s)")
@@ -6230,8 +11030,39 @@ class App(tk.Tk):
 
         self.status.set(" | ".join(summaries))
         self._set_clean_baseline()
+        self._clear_recovery_state()
+        self._remember_loaded_mtimes()
+        if self.auto_cleanup_backups.get():
+            self._cleanup_old_auto_backups(silent=True)
         self.refresh_backup_history()
         self.update_dashboard()
+        saved_rows = list(pending_rows)
+        saved_count = len(saved_rows)
+
+        if saved_count:
+            saved_keys = [row[1] for row in saved_rows]
+            if saved_count <= 5:
+                activity_message = (
+                    f"Saved {saved_count} config change(s) - "
+                    + ", ".join(saved_keys)
+                )
+            else:
+                activity_message = (
+                    f"Saved {saved_count} config changes - double-click for details."
+                )
+
+            details = self._format_change_details(
+                saved_rows,
+                f"Saved {saved_count} config change(s)",
+            )
+            self._log_activity(
+                activity_message,
+                details=details,
+            )
+        else:
+            self._log_activity("Saved config changes: " + " | ".join(summaries))
+
+        self._gremlin_say("Changes saved. Config gremlin successfully supervised. ♡")
         messagebox.showinfo(
             APP_NAME,
             "Changes saved.\n\nAutomatic backups created before writing:\n"
@@ -6283,16 +11114,61 @@ class App(tk.Tk):
             return
 
         try:
+            if not self._confirm_discard():
+                return
             for p, backup in restore_pairs:
-                if p.exists():
-                    self._make_backup_for_path(p, "before_restore")
-                shutil.copy2(backup, p)
-            self.load_files()
+                self._restore_config_bytes(backup, p)
+            self.load_files(confirmed=True)
             self.status.set("Restored latest backup(s).")
         except Exception as e:
             messagebox.showerror(APP_NAME, f"Restore failed:\n{e}")
 
 
-if __name__ == "__main__":
+def check_packaged_ui():
+    """Launch the actual Tk application against temporary fixtures before release."""
+    if not CHECK_UI or Path(_check_folder.name) not in DEFAULT_PATH.parents:
+        raise RuntimeError("UI checks require a separate temporary profile.")
+    DEFAULT_PATH.parent.mkdir(parents=True, exist_ok=True)
+    DEFAULT_PATH.write_bytes(config_bytes(
+        'Graphics.FOV=90\r\nLobby.QuestProgress=(Quests=(('
+        'Name="Holiday2023.SnowHat",State=STARTED,ProgressIDs=("Hat1")),'
+        '(Name="Halloween2020.JackOLantern",State=COMPLETED)))\r\n',
+        "utf-16-le-bom"))
+    DEFAULT_USER_SETTINGS_PATH.write_bytes(b"ResolutionSizeX=1920\r\nResolutionSizeY=1080\r\n")
+    errors = []
     app = App()
-    app.mainloop()
+    try:
+        app.withdraw()
+        app.report_callback_exception = lambda typ, err, tb: errors.append(str(err))
+        app.load_files(confirmed=True)
+        app._select_tab_by_name("Events")
+        for theme in THEME_LABELS:
+            app.ui_theme = theme
+            app.apply_ui_theme()
+            app.update_idletasks()
+        if str(app.tabs.select()) != str(app.tab_infos["Events"]["outer"]):
+            raise RuntimeError("Could not select the Events tab")
+        app._toggle_event_panel("Details")
+        app._read_events_only()
+        if app.collect_changes().get("Graphics.FOV") != "90.000000":
+            raise RuntimeError("Could not read the test FOV")
+        if ("1 / 25" not in app.christmas_widgets[0][0].get()
+                or "131 / 131" not in app.quest_progress_vars["lanterns"].get()
+                or "Hat1" not in app.event_browser_text.get("1.0", "end")
+                or app.loaded_user_settings_path != DEFAULT_USER_SETTINGS_PATH):
+            raise RuntimeError("Could not read the bundled UI test fixtures")
+        if errors:
+            raise RuntimeError(", ".join(errors))
+    finally:
+        app.destroy()
+
+
+if __name__ == "__main__":
+    if CHECK_UI:
+        try:
+            check_packaged_ui()
+        finally:
+            _check_folder.cleanup()
+    else:
+        app = App()
+        app.mainloop()
